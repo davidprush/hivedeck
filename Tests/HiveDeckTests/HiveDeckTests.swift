@@ -275,4 +275,178 @@ struct HiveDeckTestSuite {
         #expect(vm.chatMessages.isEmpty)
         #expect(vm.inferenceErrorMessage == nil)
     }
+
+    @Test("3-process local mesh: B->A & C->A transitive roster gossip, unified single Coordinator, bidirectional non-zero telemetry, and role-change propagation")
+    func testThreeProcessTransitiveMeshRoleSyncAndBidirectionalTelemetry() async throws {
+        let fm = FileManager.default
+        let cwd = fm.currentDirectoryPath
+        let candidates = [
+            "\(cwd)/.build/out/Products/Debug/HiveDeckPeerCLI",
+            "/Users/Shared/GrokProjects/hivedeck/.build/out/Products/Debug/HiveDeckPeerCLI",
+            "\(cwd)/.build/arm64-apple-macosx/debug/HiveDeckPeerCLI",
+            "\(cwd)/.build/debug/HiveDeckPeerCLI",
+            "/Users/Shared/GrokProjects/hivedeck/.build/arm64-apple-macosx/debug/HiveDeckPeerCLI",
+            "/Users/Shared/GrokProjects/hivedeck/.build/debug/HiveDeckPeerCLI"
+        ]
+        guard let cliPath = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            Issue.record("HiveDeckPeerCLI executable not found in .build/debug")
+            return
+        }
+
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("hivedeck-mesh-3proc-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let stateA = tmpDir.appendingPathComponent("stateA.json").path
+        let stateB = tmpDir.appendingPathComponent("stateB.json").path
+        let stateC = tmpDir.appendingPathComponent("stateC.json").path
+        let controlA = tmpDir.appendingPathComponent("controlA.txt").path
+
+        func spawnPeer(_ args: [String]) throws -> (Process, Pipe) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: cliPath)
+            proc.arguments = ["mesh-peer"] + args
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            try proc.run()
+            return (proc, pipe)
+        }
+
+        func waitForReadyPort(pipe: Pipe) async throws -> UInt16 {
+            let handle = pipe.fileHandleForReading
+            var buffer = ""
+            let deadline = Date().addingTimeInterval(8)
+            while Date() < deadline {
+                let chunk = handle.availableData
+                if !chunk.isEmpty,
+                   let str = String(data: chunk, encoding: .utf8) {
+                    buffer += str
+                    if let range = buffer.range(of: "port=") {
+                        let tail = buffer[range.upperBound...]
+                        let portStr = tail.prefix { $0.isNumber }
+                        if let port = UInt16(portStr), port > 0 {
+                            return port
+                        }
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw NSError(domain: "MeshTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for MESH_READY port; got: \(buffer)"])
+        }
+
+        func loadState(_ path: String) -> [String: Any]? {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return nil
+            }
+            return obj
+        }
+
+        // 1. Start Node-A (host)
+        let (procA, pipeA) = try spawnPeer([
+            "--name", "Node-A",
+            "--code", "771122",
+            "--state-file", stateA,
+            "--control-file", controlA,
+            "--duration", "25"
+        ])
+        defer { if procA.isRunning { procA.terminate() } }
+        let portA = try await waitForReadyPort(pipe: pipeA)
+
+        // 2. Start Node-B pairing ONLY with Node-A
+        let (procB, pipeB) = try spawnPeer([
+            "--name", "Node-B",
+            "--code", "771123",
+            "--pair-host", "127.0.0.1",
+            "--pair-port", "\(portA)",
+            "--pair-code", "771122",
+            "--state-file", stateB,
+            "--duration", "25"
+        ])
+        defer { if procB.isRunning { procB.terminate() } }
+        _ = try await waitForReadyPort(pipe: pipeB)
+
+        try await Task.sleep(for: .milliseconds(900))
+
+        // 3. Start Node-C pairing ONLY with Node-A (NEVER directly with Node-B!)
+        let (procC, pipeC) = try spawnPeer([
+            "--name", "Node-C",
+            "--code", "771124",
+            "--pair-host", "127.0.0.1",
+            "--pair-port", "\(portA)",
+            "--pair-code", "771122",
+            "--state-file", stateC,
+            "--duration", "25"
+        ])
+        defer { if procC.isRunning { procC.terminate() } }
+        _ = try await waitForReadyPort(pipe: pipeC)
+
+        // 4. Wait up to 10s for all 3 processes to converge to 3 nodes + non-zero telemetry for ALL peers
+        var converged = false
+        let convergeDeadline = Date().addingTimeInterval(10)
+        while Date() < convergeDeadline {
+            if let sA = loadState(stateA), let sB = loadState(stateB), let sC = loadState(stateC),
+               (sA["nodeCount"] as? Int) == 3,
+               (sB["nodeCount"] as? Int) == 3,
+               (sC["nodeCount"] as? Int) == 3 {
+                let allNonZero = [sA, sB, sC].allSatisfy { s in
+                    guard let nodes = s["nodes"] as? [[String: Any]], nodes.count == 3 else { return false }
+                    return nodes.allSatisfy { n in
+                        (n["memoryUsedGB"] as? Double ?? 0) > 0 && (n["memoryTotalGB"] as? Double ?? 0) > 0
+                    }
+                }
+                if allNonZero {
+                    converged = true
+                    break
+                }
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+
+        #expect(converged, "All 3 processes must converge to 3 nodes with non-zero live telemetry for every peer")
+
+        for (label, path) in [("Node-A", stateA), ("Node-B", stateB), ("Node-C", stateC)] {
+            let state = try #require(loadState(path), "\(label) state file missing")
+            let nodes = try #require(state["nodes"] as? [[String: Any]])
+            #expect(nodes.count == 3, "\(label) should see all 3 peers")
+
+            let names = Set(nodes.compactMap { $0["displayName"] as? String })
+            #expect(names == Set(["Node-A", "Node-B", "Node-C"]), "\(label) must transitively know A, B, and C")
+
+            let coordinators = nodes.filter { ($0["computeRole"] as? String) == ComputeRole.coordinator.rawValue }
+            let owners = nodes.filter { ($0["owner"] as? Bool) == true }
+            #expect(coordinators.count == 1, "\(label) must see exactly 1 Coordinator")
+            #expect(coordinators.first?["displayName"] as? String == "Node-A", "\(label) must recognize Node-A as Coordinator")
+            #expect(owners.count == 1, "\(label) must see exactly 1 Owner")
+            #expect(owners.first?["displayName"] as? String == "Node-A", "\(label) must recognize Node-A as Owner")
+
+            for n in nodes {
+                let memUsed = n["memoryUsedGB"] as? Double ?? 0
+                let memTotal = n["memoryTotalGB"] as? Double ?? 0
+                #expect(memUsed > 0, "\(label) sees 0.0 GB memory used for \(n["displayName"] ?? "?")")
+                #expect(memTotal > 0, "\(label) sees 0.0 GB memory total for \(n["displayName"] ?? "?")")
+            }
+        }
+
+        // 5. Mutate Node-C's role to Draft / Speculator on Node-A and assert propagation to B and C
+        try "SET_ROLE Node-C draft\n".write(toFile: controlA, atomically: true, encoding: .utf8)
+
+        var rolePropagated = false
+        let propDeadline = Date().addingTimeInterval(8)
+        while Date() < propDeadline {
+            let ok = [stateA, stateB, stateC].allSatisfy { path in
+                guard let s = loadState(path),
+                      let nodes = s["nodes"] as? [[String: Any]],
+                      let nodeC = nodes.first(where: { ($0["displayName"] as? String) == "Node-C" }) else { return false }
+                return (nodeC["computeRole"] as? String) == ComputeRole.draftSpeculator.rawValue
+            }
+            if ok {
+                rolePropagated = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        #expect(rolePropagated, "Role change on Node-A (Node-C -> Draft / Speculator) must propagate to all 3 peers")
+    }
 }

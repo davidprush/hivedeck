@@ -1,0 +1,240 @@
+import Foundation
+
+/// Authoritative member entry in a signed HiveDeck cluster roster.
+public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { nodeID }
+    public var nodeID: String
+    public var displayName: String
+    public var chipName: String
+    public var memoryTotalGB: Double
+    public var hostAddress: String
+    public var port: UInt16
+    public var linkType: LinkType
+    public var linkRTTMs: Double
+    public var linkGoodputGbps: Double
+    public var computeRole: ComputeRole
+    public var resilience: ResilienceFlags
+    public var lifecycleState: NodeLifecycleState
+    public var tlsFingerprint: String
+    public var publicKeyBase64: String
+    public var lastSeen: Date
+    public var telemetry: NodeTelemetrySnapshot
+    public var footnote: String
+
+    public init(
+        nodeID: String,
+        displayName: String,
+        chipName: String,
+        memoryTotalGB: Double,
+        hostAddress: String,
+        port: UInt16,
+        linkType: LinkType,
+        linkRTTMs: Double,
+        linkGoodputGbps: Double,
+        computeRole: ComputeRole,
+        resilience: ResilienceFlags,
+        lifecycleState: NodeLifecycleState,
+        tlsFingerprint: String,
+        publicKeyBase64: String = "",
+        lastSeen: Date = Date(),
+        telemetry: NodeTelemetrySnapshot = NodeTelemetrySnapshot(),
+        footnote: String = ""
+    ) {
+        self.nodeID = nodeID
+        self.displayName = displayName
+        self.chipName = chipName
+        self.memoryTotalGB = memoryTotalGB
+        self.hostAddress = hostAddress
+        self.port = port
+        self.linkType = linkType
+        self.linkRTTMs = linkRTTMs
+        self.linkGoodputGbps = linkGoodputGbps
+        self.computeRole = computeRole
+        self.resilience = resilience
+        self.lifecycleState = lifecycleState
+        self.tlsFingerprint = tlsFingerprint
+        self.publicKeyBase64 = publicKeyBase64
+        self.lastSeen = lastSeen
+        self.telemetry = telemetry
+        self.footnote = footnote
+    }
+
+    public init(from node: SwarmNode, publicKeyBase64: String = "") {
+        self.nodeID = node.id
+        self.displayName = node.displayName
+        self.chipName = node.chipName
+        self.memoryTotalGB = node.memoryTotalGB
+        self.hostAddress = node.hostAddress
+        self.port = node.port
+        self.linkType = node.linkType
+        self.linkRTTMs = node.linkRTTMs
+        self.linkGoodputGbps = node.linkGoodputGbps
+        self.computeRole = node.computeRole
+        self.resilience = node.resilience
+        self.lifecycleState = node.lifecycleState
+        self.tlsFingerprint = node.tlsFingerprint
+        self.publicKeyBase64 = publicKeyBase64
+        self.lastSeen = node.lastSeen
+        self.telemetry = node.telemetry
+        self.footnote = node.footnote
+    }
+
+    public func toSwarmNode(localNodeID: String) -> SwarmNode {
+        let isLocal = (nodeID == localNodeID)
+        return SwarmNode(
+            id: nodeID,
+            displayName: displayName,
+            chipName: chipName,
+            memoryTotalGB: memoryTotalGB,
+            hostAddress: hostAddress,
+            port: port,
+            linkType: linkType,
+            linkRTTMs: linkRTTMs,
+            linkGoodputGbps: linkGoodputGbps,
+            computeRole: computeRole,
+            resilience: resilience,
+            lifecycleState: lifecycleState,
+            tlsFingerprint: tlsFingerprint,
+            isLocal: isLocal,
+            lastSeen: lastSeen,
+            telemetry: telemetry,
+            footnote: isLocal ? "this Mac · runs HiveDeck" : (footnote.isEmpty ? "paired · TLS pinned" : footnote)
+        )
+    }
+}
+
+/// Epoch/version-stamped cluster roster gossiped across all TLS-pinned peers.
+public struct ClusterRosterSnapshot: Codable, Equatable, Sendable {
+    public var clusterID: String
+    public var epoch: Int
+    public var modelID: String
+    public var estimatedModelGB: Double
+    public var distributionMode: MLXDistributionMode
+    public var members: [ClusterRosterMember]
+    public var updatedAt: Date
+
+    public init(
+        clusterID: String,
+        epoch: Int,
+        modelID: String,
+        estimatedModelGB: Double,
+        distributionMode: MLXDistributionMode,
+        members: [ClusterRosterMember],
+        updatedAt: Date = Date()
+    ) {
+        self.clusterID = clusterID
+        self.epoch = epoch
+        self.modelID = modelID
+        self.estimatedModelGB = estimatedModelGB
+        self.distributionMode = distributionMode
+        self.members = members
+        self.updatedAt = updatedAt
+    }
+}
+
+public extension SwarmPlan {
+    func toClusterRoster(clusterID: String, publicKeys: [String: String] = [:]) -> ClusterRosterSnapshot {
+        ClusterRosterSnapshot(
+            clusterID: clusterID,
+            epoch: revision,
+            modelID: modelID,
+            estimatedModelGB: estimatedModelGB,
+            distributionMode: distributionMode,
+            members: nodes.map { ClusterRosterMember(from: $0, publicKeyBase64: publicKeys[$0.id] ?? "") },
+            updatedAt: updatedAt
+        )
+    }
+
+    /// Merges an incoming verified ClusterRosterSnapshot into this local plan.
+    /// - If incoming.epoch > local.revision (or forceAdopt == true, e.g. when joining an existing swarm):
+    ///   adopts authoritative roles, membership, modelID, and distributionMode from incoming roster,
+    ///   while keeping fresher local telemetry for localNodeID and fresher remote telemetry by timestamp.
+    /// - If incoming.epoch <= local.revision and !forceAdopt:
+    ///   keeps local authoritative roles, but still merges any newer telemetry snapshots and newly discovered members.
+    func merging(roster: ClusterRosterSnapshot, localNodeID: String, forceAdopt: Bool = false) -> SwarmPlan {
+        var next = self
+        let existingByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+
+        if forceAdopt || roster.epoch > revision {
+            next.revision = max(roster.epoch, 1)
+            next.modelID = roster.modelID
+            next.estimatedModelGB = roster.estimatedModelGB
+            next.distributionMode = roster.distributionMode
+            next.updatedAt = roster.updatedAt
+
+            var mergedNodes: [SwarmNode] = []
+            for member in roster.members {
+                var node = member.toSwarmNode(localNodeID: localNodeID)
+                if let prev = existingByID[node.id] {
+                    if node.isLocal && prev.telemetry.memoryUsedGB > 0 && prev.telemetry.timestamp >= node.telemetry.timestamp {
+                        node.telemetry = prev.telemetry
+                    } else if node.telemetry.memoryUsedGB <= 0 && prev.telemetry.memoryUsedGB > 0 {
+                        node.telemetry = prev.telemetry
+                    } else if prev.telemetry.timestamp > node.telemetry.timestamp && prev.telemetry.memoryUsedGB > 0 {
+                        node.telemetry = prev.telemetry
+                    }
+                    if node.port == 0 && prev.port > 0 { node.port = prev.port }
+                    if (node.hostAddress.isEmpty || node.hostAddress == "localhost") && !prev.hostAddress.isEmpty && prev.hostAddress != "localhost" {
+                        node.hostAddress = prev.hostAddress
+                    }
+                }
+                mergedNodes.append(node)
+            }
+
+            // Ensure local node is always present
+            if !mergedNodes.contains(where: { $0.id == localNodeID }), let localPrev = existingByID[localNodeID] {
+                var localCopy = localPrev
+                // Never create a duplicate Coordinator when adopting an existing swarm
+                if mergedNodes.contains(where: { $0.lifecycleState == .active && $0.computeRole == .coordinator }) {
+                    localCopy.computeRole = .shardedWorker
+                    localCopy.resilience.owner = false
+                }
+                mergedNodes.append(localCopy)
+            }
+
+            next.nodes = mergedNodes
+        } else {
+            // Same or older epoch: merge fresher telemetry & any missing members without overwriting newer roles
+            var updatedNodes = next.nodes
+            for member in roster.members {
+                if let idx = updatedNodes.firstIndex(where: { $0.id == member.nodeID }) {
+                    if updatedNodes[idx].id != localNodeID {
+                        let incomingHasRealMem = member.telemetry.memoryUsedGB > 0
+                        let localMissingMem = updatedNodes[idx].telemetry.memoryUsedGB <= 0
+                        if incomingHasRealMem && (localMissingMem || member.telemetry.timestamp >= updatedNodes[idx].telemetry.timestamp) {
+                            updatedNodes[idx].telemetry = member.telemetry
+                        }
+                        if member.lastSeen > updatedNodes[idx].lastSeen {
+                            updatedNodes[idx].lastSeen = member.lastSeen
+                        }
+                        if updatedNodes[idx].port == 0 && member.port > 0 {
+                            updatedNodes[idx].port = member.port
+                        }
+                    }
+                } else {
+                    var added = member.toSwarmNode(localNodeID: localNodeID)
+                    if added.computeRole == .coordinator && updatedNodes.contains(where: { $0.lifecycleState == .active && $0.computeRole == .coordinator }) {
+                        added.computeRole = .shardedWorker
+                        added.resilience.owner = false
+                    }
+                    updatedNodes.append(added)
+                }
+            }
+            next.nodes = updatedNodes
+        }
+
+        // Guarantee single-Coordinator invariant
+        let activeCoords = next.nodes.indices.filter {
+            next.nodes[$0].lifecycleState == .active && next.nodes[$0].computeRole == .coordinator
+        }
+        if activeCoords.count > 1 {
+            // Keep the first coordinator (prefer Owner if present), demote extras to shardedWorker
+            let keeper = activeCoords.first(where: { next.nodes[$0].resilience.owner }) ?? activeCoords[0]
+            for idx in activeCoords where idx != keeper {
+                next.nodes[idx].computeRole = .shardedWorker
+            }
+        }
+
+        return next
+    }
+}

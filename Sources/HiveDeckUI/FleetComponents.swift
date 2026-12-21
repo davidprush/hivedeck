@@ -86,7 +86,7 @@ public struct MetricBarRow: View {
                         .frame(width: max(2, geo.size.width * min(max(fraction, 0), 1)))
                 }
             }
-            .frame(height: 6)
+            .frame(height: 5)
 
             Text(valueText)
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -132,7 +132,7 @@ public struct SparklineView: View {
             ))
             ctx.stroke(line, with: .color(tint), lineWidth: 1.5)
         }
-        .frame(height: 26)
+        .frame(height: 18)
         .background(palette.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
     }
 }
@@ -165,19 +165,19 @@ public struct FleetNodeCardView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 5) {
             // Header: Monogram + Name + Chip + Status Pill
             HStack(alignment: .top, spacing: 8) {
                 Text(node.monogram)
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(palette.blue)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 24, height: 24)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.border, lineWidth: 1))
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(node.displayName)
-                        .font(.system(size: 13.5, weight: .bold))
+                        .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     Text(node.chipName)
@@ -235,8 +235,8 @@ public struct FleetNodeCardView: View {
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .frame(maxWidth: role == .shardedWorker ? nil : .infinity)
-                                .padding(.vertical, 5)
-                                .padding(.horizontal, role == .shardedWorker ? 6 : 4)
+                                .padding(.vertical, 3.5)
+                                .padding(.horizontal, role == .shardedWorker ? 5 : 3)
                                 .background(selected ? roleColor : palette.surface, in: RoundedRectangle(cornerRadius: 4))
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? roleColor : palette.border, lineWidth: 1))
                         }
@@ -267,8 +267,8 @@ public struct FleetNodeCardView: View {
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                            .padding(.horizontal, 5)
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 4)
                             .background(enabled ? palette.green.opacity(0.14) : palette.surface, in: RoundedRectangle(cornerRadius: 4))
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(enabled ? palette.green.opacity(0.6) : palette.border, lineWidth: 1))
                         }
@@ -278,7 +278,7 @@ public struct FleetNodeCardView: View {
             }
 
             // GPU & MEM bars
-            VStack(spacing: 5) {
+            VStack(spacing: 3.5) {
                 MetricBarRow(
                     label: "GPU",
                     fraction: node.telemetry.gpuUtilizationPercent / 100.0,
@@ -327,7 +327,7 @@ public struct FleetNodeCardView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 3.5)
                             .background(palette.blue, in: RoundedRectangle(cornerRadius: 5))
                     }
                     .buttonStyle(.plain)
@@ -337,7 +337,7 @@ public struct FleetNodeCardView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 3.5)
                             .background(palette.surface, in: RoundedRectangle(cornerRadius: 5))
                             .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.border, lineWidth: 1))
                     }
@@ -349,7 +349,7 @@ public struct FleetNodeCardView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(palette.red)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 3.5)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 5))
                         .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.red.opacity(0.45), lineWidth: 1))
                 }
@@ -358,9 +358,9 @@ public struct FleetNodeCardView: View {
                 .opacity(node.isLocal ? 0.45 : 1.0)
             }
         }
-        .padding(12)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderTint, lineWidth: 1.2))
+        .padding(7)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(borderTint, lineWidth: 1.2))
     }
 }
 
@@ -378,7 +378,7 @@ public struct MiniTelemetryHUDCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(node.monogram)
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
@@ -453,7 +453,7 @@ public struct MiniTelemetryHUDCard: View {
                 LinkBadgeView(linkType: node.linkType, palette: palette, compact: true)
             }
         }
-        .padding(10)
+        .padding(7)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
@@ -466,7 +466,7 @@ public struct CompositorMetricsCard: View {
     let isBusy: Bool
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 3.5) {
             Text("MLX COMPOSITOR · NEURALSPLICE-INSPIRED")
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                 .tracking(0.8)
@@ -526,9 +526,9 @@ public struct CompositorMetricsCard: View {
                 .disabled(isBusy)
             }
         }
-        .padding(12)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+        .padding(7)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
 
     private func compositorRow(title: String, subtitle: String, value: String, tint: Color) -> some View {
@@ -543,7 +543,7 @@ public struct CompositorMetricsCard: View {
             }
             Spacer()
             Text(value)
-                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
                 .foregroundStyle(tint)
         }
     }
@@ -554,7 +554,7 @@ public struct TopologyCanvasCard: View {
     let palette: HiveDeckPalette
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("SWARM TOPOLOGY · LIVE DATAFLOW & RESILIENCE")
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
@@ -572,7 +572,7 @@ public struct TopologyCanvasCard: View {
                     .foregroundStyle(palette.textMuted)
                     .frame(maxWidth: .infinity, minHeight: 96)
             } else {
-                VStack(spacing: 10) {
+                VStack(spacing: 4) {
                     Canvas { ctx, size in
                         let count = max(nodes.count, 1)
                         let padX: CGFloat = 54
@@ -632,7 +632,7 @@ public struct TopologyCanvasCard: View {
                             ctx.fill(Path(ellipseIn: rect), with: .color(dotColor))
                         }
                     }
-                    .frame(height: 54)
+                    .frame(height: 40)
 
                     HStack(alignment: .top, spacing: 6) {
                         ForEach(nodes) { node in
@@ -653,9 +653,9 @@ public struct TopologyCanvasCard: View {
                 }
             }
         }
-        .padding(12)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+        .padding(8)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
 }
 
@@ -688,27 +688,29 @@ public struct LiveSelfHealFeedCard: View {
                     .buttonStyle(.plain)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(entries.prefix(4)) { entry in
-                    HStack(alignment: .top, spacing: 6) {
-                        Text(entry.roleTag)
-                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(tagColor(for: entry))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(tagColor(for: entry).opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
-                        Text(entry.message)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(entry.isAlert ? palette.amber : palette.textSecondary)
-                            .lineLimit(2)
-                        Spacer(minLength: 0)
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(entries) { entry in
+                        HStack(alignment: .top, spacing: 5) {
+                            Text(entry.roleTag)
+                                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                                .foregroundStyle(tagColor(for: entry))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(tagColor(for: entry).opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
+                            Text(entry.message)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(entry.isAlert ? palette.amber : palette.textSecondary)
+                                .lineLimit(2)
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
             }
         }
-        .padding(12)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+        .padding(8)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
 
     private func tagColor(for entry: SwarmFeedEntry) -> Color {

@@ -41,26 +41,39 @@ public struct HiveDeckRootView: View {
             }
 
             HStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch vm.selectedTab {
-                        case .fleet, .roles:
-                            fleetDashboard(p: p)
-                        case .chat:
-                            HiveDeckChatView(vm: vm, presentationMode: .tab)
-                                .frame(minHeight: 620)
-                        case .telemetry:
-                            telemetryFullView(p: p)
-                        case .models:
+                Group {
+                    switch vm.selectedTab {
+                    case .fleet, .roles:
+                        fleetDashboard(p: p)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    case .chat:
+                        HiveDeckChatView(vm: vm, presentationMode: .tab)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    case .telemetry:
+                        telemetryFullView(p: p)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    case .models:
+                        ScrollView {
                             ModelsInferenceTabView(vm: vm)
-                        case .resilience:
+                                .padding(12)
+                        }
+                    case .resilience:
+                        ScrollView {
                             ResilienceTabView(vm: vm)
-                        case .settings:
+                                .padding(12)
+                        }
+                    case .settings:
+                        ScrollView {
                             SettingsTabView(vm: vm)
+                                .padding(12)
                         }
                     }
-                    .padding(16)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if vm.isChatDrawerOpen && vm.selectedTab != .chat {
                     Divider().overlay(p.border)
@@ -190,7 +203,7 @@ public struct HiveDeckRootView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.vertical, 6)
 
             // Compact two-row header for narrow windows (860x640, 780x560) — all 7 tabs 100% visible, zero clipping
             VStack(alignment: .leading, spacing: 8) {
@@ -284,7 +297,7 @@ public struct HiveDeckRootView: View {
                 pairMacButton(p: p, compact: false)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 5)
 
             // Compact two-row status strip for narrow windows (860x640 & 780x560) — Chat Drawer & + Pair Mac always 100% visible!
             VStack(alignment: .leading, spacing: 7) {
@@ -303,7 +316,7 @@ public struct HiveDeckRootView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.vertical, 5)
         }
         .background(p.bg)
     }
@@ -411,56 +424,74 @@ public struct HiveDeckRootView: View {
 
     private func fleetDashboard(p: HiveDeckPalette) -> some View {
         let visible = vm.plan.visibleNodes
-        return VStack(alignment: .leading, spacing: 14) {
-            // Section 1: Swarm Macs Two-Layer Role Assignment
-            MonoSectionHeader(
-                "SWARM MACS · TWO-LAYER ROLE ASSIGNMENT",
-                subtitle: "Discovered over Bonjour · any Apple Silicon Mac · role changes apply on next request",
-                palette: p
-            )
+        return GeometryReader { geo in
+            let isCompactHeight = geo.size.height < 640
+            let isNarrowWidth = geo.size.width < 1020
+            let bottomRowHeight: CGFloat = isCompactHeight ? 108 : 122
+            let middleRowHeight: CGFloat = isCompactHeight ? 146 : 162
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 420), spacing: 12)], spacing: 12) {
-                ForEach(visible) { node in
-                    FleetNodeCardView(
-                        node: node,
-                        palette: p,
-                        onSelectComputeRole: { role in vm.requestComputeRoleChange(nodeID: node.id, role: role) },
-                        onToggleResilience: { res in vm.requestToggleResilience(nodeID: node.id, role: res) },
-                        onJoin: { vm.requestJoin(nodeID: node.id) },
-                        onDrain: { vm.requestDrain(nodeID: node.id) },
-                        onRemove: { vm.requestRemove(nodeID: node.id) }
-                    )
-                }
-            }
+            VStack(alignment: .leading, spacing: isCompactHeight ? 6 : 8) {
+                // Section 1: Swarm Macs Two-Layer Role Assignment (fills flexible upper viewport; internal scroll only if 5+ Macs or narrow)
+                MonoSectionHeader(
+                    "SWARM MACS · TWO-LAYER ROLE ASSIGNMENT",
+                    subtitle: isNarrowWidth ? nil : "Discovered over Bonjour · any Apple Silicon Mac · role changes apply on next request",
+                    palette: p
+                )
 
-            // Section 2: Live GPU HUDs (Left ~72%) + MLX Compositor (Right ~28%)
-            HStack(alignment: .center, spacing: 8) {
-                Text("LIVE GPU HUDS & REAL-TIME TELEMETRY")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .tracking(1.1)
-                    .foregroundStyle(p.textSecondary)
-                Spacer()
-                Text("USERLAND METAL/IOKIT · ZERO ADMIN PROMPTS")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(p.green)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(p.green.opacity(0.12), in: Capsule())
-                    .overlay(Capsule().stroke(p.green.opacity(0.5), lineWidth: 1))
-                Spacer()
-                Text("1 Hz · last 60 s")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(p.textMuted)
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 12) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 205, maximum: 340), spacing: 10)], spacing: 10) {
+                ScrollView(.vertical, showsIndicators: visible.count > 4 || isCompactHeight) {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: isNarrowWidth ? 235 : 240, maximum: 460), spacing: 8)],
+                        spacing: 8
+                    ) {
                         ForEach(visible) { node in
-                            MiniTelemetryHUDCard(node: node, palette: p)
+                            FleetNodeCardView(
+                                node: node,
+                                palette: p,
+                                onSelectComputeRole: { role in vm.requestComputeRoleChange(nodeID: node.id, role: role) },
+                                onToggleResilience: { res in vm.requestToggleResilience(nodeID: node.id, role: res) },
+                                onJoin: { vm.requestJoin(nodeID: node.id) },
+                                onDrain: { vm.requestDrain(nodeID: node.id) },
+                                onRemove: { vm.requestRemove(nodeID: node.id) }
+                            )
                         }
                     }
-                    .frame(maxWidth: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Section 2: Live GPU HUDs (Left) + MLX Compositor (Right)
+                HStack(alignment: .center, spacing: 8) {
+                    Text("LIVE GPU HUDS & REAL-TIME TELEMETRY")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .tracking(1.0)
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    if !isNarrowWidth {
+                        Text("USERLAND METAL/IOKIT · ZERO ADMIN PROMPTS")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(p.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(p.green.opacity(0.12), in: Capsule())
+                            .overlay(Capsule().stroke(p.green.opacity(0.5), lineWidth: 1))
+                        Spacer()
+                    }
+                    Text("1 Hz · last 60 s")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                }
+
+                HStack(alignment: .top, spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: isNarrowWidth || visible.count > 4) {
+                        HStack(alignment: .top, spacing: 8) {
+                            let cardW = max(175, (geo.size.width - (isNarrowWidth ? 236 : 276) - CGFloat(max(visible.count - 1, 0)) * 8) / CGFloat(max(min(visible.count, 4), 1)))
+                            ForEach(visible) { node in
+                                MiniTelemetryHUDCard(node: node, palette: p)
+                                    .frame(width: isNarrowWidth ? 186 : cardW)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: middleRowHeight)
 
                     CompositorMetricsCard(
                         metrics: vm.compositor,
@@ -468,30 +499,14 @@ public struct HiveDeckRootView: View {
                         onRunParity: { vm.runParityGate() },
                         isBusy: vm.isRunningInference
                     )
-                    .frame(width: 280)
+                    .frame(width: isNarrowWidth ? 222 : 262, height: middleRowHeight, alignment: .top)
                 }
+                .frame(height: middleRowHeight)
 
-                // Compact small-window vertical stack fallback (zero clipping!)
-                VStack(alignment: .leading, spacing: 12) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 10)], spacing: 10) {
-                        ForEach(visible) { node in
-                            MiniTelemetryHUDCard(node: node, palette: p)
-                        }
-                    }
-                    CompositorMetricsCard(
-                        metrics: vm.compositor,
-                        palette: p,
-                        onRunParity: { vm.runParityGate() },
-                        isBusy: vm.isRunningInference
-                    )
-                }
-            }
-
-            // Section 3: Swarm Topology (Left ~70%) + Live Self-Heal & Event Feed (Right ~30%)
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 12) {
+                // Section 3: Swarm Topology (Left) + Live Self-Heal & Event Feed (Right) — ALWAYS 100% visible at bottom!
+                HStack(alignment: .top, spacing: 8) {
                     TopologyCanvasCard(nodes: visible, palette: p)
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: bottomRowHeight)
 
                     LiveSelfHealFeedCard(
                         entries: vm.eventFeed,
@@ -500,20 +515,11 @@ public struct HiveDeckRootView: View {
                         onRunDoctor: { vm.runDoctorAudit() },
                         onSimulateSelfHeal: { vm.triggerSelfHealSimulation() }
                     )
-                    .frame(width: 340)
+                    .frame(width: isNarrowWidth ? 260 : 340, height: bottomRowHeight)
                 }
-
-                VStack(alignment: .leading, spacing: 12) {
-                    TopologyCanvasCard(nodes: visible, palette: p)
-                    LiveSelfHealFeedCard(
-                        entries: vm.eventFeed,
-                        quorum: vm.quorumStatus,
-                        palette: p,
-                        onRunDoctor: { vm.runDoctorAudit() },
-                        onSimulateSelfHeal: { vm.triggerSelfHealSimulation() }
-                    )
-                }
+                .frame(height: bottomRowHeight)
             }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
     }
 

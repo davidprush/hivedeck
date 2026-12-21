@@ -45,6 +45,13 @@ public struct SwarmFeedEntry: Identifiable, Equatable, Sendable {
     }
 }
 
+private final class LatestRosterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshot: ClusterRosterSnapshot?
+    func set(_ value: ClusterRosterSnapshot) { lock.withLock { snapshot = value } }
+    func get() -> ClusterRosterSnapshot? { lock.withLock { snapshot } }
+}
+
 @MainActor
 @Observable
 public final class SwarmViewModel {
@@ -95,6 +102,9 @@ public final class SwarmViewModel {
 
     private var telemetryTimer: Timer?
     private var heartbeatCounter: Int = 0
+    private var clusterID: String = UUID().uuidString
+    private var isMeshSyncInFlight: Bool = false
+    private let rosterBox = LatestRosterBox()
     private let fixtureMode: Bool
 
     public init(useFixtureSwarm: Bool = false, initialTab: HiveDeckTab = .fleet, initialTheme: HiveDeckThemeMode = .slate, openChatDrawer: Bool = false) {
@@ -201,19 +211,64 @@ public final class SwarmViewModel {
         discovery.setTelemetryProvider {
             collector.sample()
         }
+        let box = self.rosterBox
+        box.set(currentRosterSnapshot())
+        discovery.setClusterRosterProvider {
+            box.get() ?? ClusterRosterSnapshot(clusterID: "default", epoch: 1, modelID: "", estimatedModelGB: 0.25, distributionMode: .singleNode, members: [])
+        }
         discovery.setOnDiscoveredPeersChanged { [weak self] peers in
             Task { @MainActor in
                 self?.discoveredPeers = peers
             }
         }
         discovery.setOnPeerPaired { [weak self] newNode in
+            guard let self else { return nil }
+            let sem = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                if let idx = self.plan.nodes.firstIndex(where: { $0.id == newNode.id }) {
+                    self.plan.nodes[idx].telemetry = newNode.telemetry
+                    self.plan.nodes[idx].lastSeen = Date()
+                    self.plan.nodes[idx].port = newNode.port
+                    self.plan.nodes[idx].hostAddress = newNode.hostAddress
+                } else {
+                    var nodeToAdd = newNode
+                    // Host keeps Coordinator + Owner; joining Mac gets Sharded Worker (never duplicate Coordinator)
+                    nodeToAdd.computeRole = .shardedWorker
+                    nodeToAdd.resilience.owner = false
+                    self.plan.nodes.append(nodeToAdd)
+                }
+                self.plan.distributionMode = .pipeline
+                self.plan.revision += 1
+                self.plan.updatedAt = Date()
+                self.appendFeed(kind: .link, roleTag: "OWNER", message: "Paired \(newNode.displayName) (TLS pinned · \(newNode.linkType.rawValue)) · gossiping cluster roster (epoch \(self.plan.revision))")
+                _ = self.currentRosterSnapshot()
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 2.0)
+            return box.get()
+        }
+        discovery.setOnRosterReceived { [weak self] incomingRoster, forceAdopt in
             Task { @MainActor in
                 guard let self else { return }
-                if !self.plan.nodes.contains(where: { $0.id == newNode.id }) {
-                    self.plan.nodes.append(newNode)
-                    self.plan.distributionMode = .pipeline
-                    self.plan.revision += 1
-                    self.appendFeed(kind: .link, roleTag: "OWNER", message: "Paired \(newNode.displayName) (TLS pinned · \(newNode.linkType.rawValue))")
+                let prevCount = self.plan.visibleNodes.count
+                let prevEpoch = self.plan.revision
+                self.clusterID = incomingRoster.clusterID
+                self.plan = self.plan.merging(roster: incomingRoster, localNodeID: self.identity.nodeID, forceAdopt: forceAdopt)
+                if self.plan.visibleNodes.count != prevCount || self.plan.revision > prevEpoch {
+                    self.appendFeed(
+                        kind: .link,
+                        roleTag: "OWNER",
+                        message: "Synced cluster roster (epoch \(self.plan.revision) · \(self.plan.visibleNodes.count) Macs)"
+                    )
+                }
+            }
+        }
+        discovery.setOnPeerTelemetryReceived { [weak self] peerID, snap in
+            Task { @MainActor in
+                guard let self else { return }
+                if let idx = self.plan.nodes.firstIndex(where: { $0.id == peerID }) {
+                    self.plan.nodes[idx].telemetry = snap
+                    self.plan.nodes[idx].lastSeen = Date()
                 }
             }
         }
@@ -222,6 +277,9 @@ public final class SwarmViewModel {
             do {
                 let (port, session) = try await discovery.startHosting(port: 0, advertiseBonjour: true)
                 self.listeningPort = port
+                if let localIdx = self.plan.nodes.firstIndex(where: { $0.isLocal }) {
+                    self.plan.nodes[localIdx].port = port
+                }
                 self.pairingCode = session.code
                 self.pairingRemainingText = session.formattedRemaining
                 self.discovery.startBrowsing()
@@ -230,6 +288,20 @@ public final class SwarmViewModel {
                 self.pairingCode = fallback.code
                 self.pairingRemainingText = fallback.formattedRemaining
             }
+        }
+    }
+
+    public func currentRosterSnapshot() -> ClusterRosterSnapshot {
+        let snap = plan.toClusterRoster(clusterID: clusterID, publicKeys: discovery.allPublicKeys())
+        rosterBox.set(snap)
+        return snap
+    }
+
+    public func broadcastRosterUpdate() {
+        guard !fixtureMode else { return }
+        let roster = currentRosterSnapshot()
+        Task {
+            await discovery.broadcastRosterAndTelemetry(roster)
         }
     }
 
@@ -274,6 +346,16 @@ public final class SwarmViewModel {
             } else {
                 pairingCode = session.code
                 pairingRemainingText = session.formattedRemaining
+            }
+        }
+
+        // 1 Hz bidirectional telemetry & roster heartbeat with paired peers
+        if !fixtureMode && !discovery.allKnownEndpoints().isEmpty && !isMeshSyncInFlight {
+            isMeshSyncInFlight = true
+            let roster = currentRosterSnapshot()
+            Task {
+                defer { self.isMeshSyncInFlight = false }
+                await self.discovery.broadcastRosterAndTelemetry(roster)
             }
         }
 
@@ -327,11 +409,21 @@ public final class SwarmViewModel {
             defer { self.isPairingInFlight = false }
             do {
                 let result = try await discovery.pairWithHost(host: host, port: port, code: code)
-                if !plan.nodes.contains(where: { $0.id == result.node.id }) {
-                    plan.nodes.append(result.node)
+                if let verifiedRoster = result.verifiedRoster {
+                    self.clusterID = verifiedRoster.payload.clusterID
+                    self.plan = self.plan.merging(roster: verifiedRoster.payload, localNodeID: self.identity.nodeID, forceAdopt: true)
+                } else {
+                    if !plan.nodes.contains(where: { $0.id == result.node.id }) {
+                        plan.nodes.append(result.node)
+                    }
+                    // Adopt host as Coordinator/Owner, demote self from duplicate Coordinator
+                    if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }) {
+                        plan.nodes[localIdx].computeRole = .shardedWorker
+                        plan.nodes[localIdx].resilience.owner = false
+                    }
+                    plan.distributionMode = .pipeline
+                    plan.revision += 1
                 }
-                plan.distributionMode = .pipeline
-                plan.revision += 1
                 pairingSuccessMessage = "Paired \(result.node.displayName) with TLS pin \(result.node.tlsFingerprint.prefix(12))…"
                 appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(result.node.linkType.rawValue)")
             } catch {
@@ -384,13 +476,16 @@ public final class SwarmViewModel {
         plan = preview.proposedPlan
         statusBanner = preview.summary
         appendFeed(kind: .heartbeat, roleTag: "OWNER", message: preview.summary)
+        broadcastRosterUpdate()
     }
 
     public func undoLastChange() {
         guard let last = undoStack.popLast() else { return }
         plan = last.previousPlan
+        plan.revision += 1
         statusBanner = "Undid: \(last.description)"
         appendFeed(kind: .recovery, roleTag: "OWNER", message: "Rolled back: \(last.description)")
+        broadcastRosterUpdate()
     }
 
     // MARK: - MLX Inference, Parity, Doctor & Self-Heal

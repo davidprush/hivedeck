@@ -31,6 +31,8 @@ public struct PeerWireMessage: Codable, Sendable {
         case pairRejected
         case statusRequest
         case statusResponse
+        case rosterSync
+        case rosterAck
     }
 
     public var kind: Kind
@@ -40,10 +42,14 @@ public struct PeerWireMessage: Codable, Sendable {
     public var memoryTotalGB: Double
     public var tlsFingerprint: String
     public var publicKeyBase64: String
+    public var listeningPort: UInt16?
+    public var hostAddress: String?
     public var nonce: String?
     public var proof: String?
     public var reason: String?
     public var signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?
+    public var signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>?
+    public var clusterPSK: String?
 
     public init(
         kind: Kind,
@@ -53,10 +59,14 @@ public struct PeerWireMessage: Codable, Sendable {
         memoryTotalGB: Double = 16,
         tlsFingerprint: String = "",
         publicKeyBase64: String = "",
+        listeningPort: UInt16? = nil,
+        hostAddress: String? = nil,
         nonce: String? = nil,
         proof: String? = nil,
         reason: String? = nil,
-        signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>? = nil
+        signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>? = nil,
+        signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>? = nil,
+        clusterPSK: String? = nil
     ) {
         self.kind = kind
         self.nodeID = nodeID
@@ -65,10 +75,14 @@ public struct PeerWireMessage: Codable, Sendable {
         self.memoryTotalGB = memoryTotalGB
         self.tlsFingerprint = tlsFingerprint
         self.publicKeyBase64 = publicKeyBase64
+        self.listeningPort = listeningPort
+        self.hostAddress = hostAddress
         self.nonce = nonce
         self.proof = proof
         self.reason = reason
         self.signedStatus = signedStatus
+        self.signedRoster = signedRoster
+        self.clusterPSK = clusterPSK
     }
 }
 
@@ -88,7 +102,7 @@ public enum PairingError: Error, LocalizedError, Sendable {
         case .connectionFailed(let msg): return "Connection failed: \(msg)"
         case .rejected(let msg): return "Pairing rejected: \(msg)"
         case .fingerprintMismatch: return "TLS identity fingerprint mismatch."
-        case .invalidSignature: return "Signed /swarm/status verification failed."
+        case .invalidSignature: return "Signed /swarm/status or roster verification failed."
         case .timeout: return "Peer handshake timed out."
         }
     }
@@ -97,10 +111,35 @@ public enum PairingError: Error, LocalizedError, Sendable {
 public struct PairedPeerResult: Sendable {
     public let node: SwarmNode
     public let verifiedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?
+    public let verifiedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>?
+    public let clusterPSK: String
 
-    public init(node: SwarmNode, verifiedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?) {
+    public init(
+        node: SwarmNode,
+        verifiedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?,
+        verifiedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>? = nil,
+        clusterPSK: String = ""
+    ) {
         self.node = node
         self.verifiedStatus = verifiedStatus
+        self.verifiedRoster = verifiedRoster
+        self.clusterPSK = clusterPSK
+    }
+}
+
+public struct KnownPeerEndpoint: Sendable, Equatable {
+    public let nodeID: String
+    public let host: String
+    public let port: UInt16
+    public let psk: String
+    public let tlsFingerprint: String
+
+    public init(nodeID: String, host: String, port: UInt16, psk: String, tlsFingerprint: String) {
+        self.nodeID = nodeID
+        self.host = host
+        self.port = port
+        self.psk = psk
+        self.tlsFingerprint = tlsFingerprint
     }
 }
 
@@ -142,8 +181,13 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var browser: NWBrowser?
     private var activePairingSession: PairingCodeSession?
     private var pinnedPeers: [String: String] = [:] // nodeID -> tlsFingerprint
+    private var peerPublicKeys: [String: String] = [:] // nodeID -> publicKeyBase64
+    private var peerEndpoints: [String: KnownPeerEndpoint] = [:] // nodeID -> endpoint
     private var telemetryProvider: (@Sendable () -> NodeTelemetrySnapshot)?
-    private var onPeerPaired: (@Sendable (SwarmNode) -> Void)?
+    private var clusterRosterProvider: (@Sendable () -> ClusterRosterSnapshot)?
+    private var onPeerPaired: (@Sendable (SwarmNode) -> ClusterRosterSnapshot?)?
+    private var onRosterReceived: (@Sendable (ClusterRosterSnapshot, Bool) -> Void)?
+    private var onPeerTelemetryReceived: (@Sendable (String, NodeTelemetrySnapshot) -> Void)?
     private var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
     private var discoveredPeers: [DiscoveredPeer] = []
     public private(set) var listeningPort: UInt16 = 0
@@ -151,14 +195,29 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     public init(identity: NodeIdentity = NodeIdentity(), localInfo: LocalHostInfo = LocalHostDetector.detect()) {
         self.identity = identity
         self.localInfo = localInfo
+        self.peerPublicKeys[identity.nodeID] = identity.publicKeyBase64
     }
 
     public func setTelemetryProvider(_ provider: @escaping @Sendable () -> NodeTelemetrySnapshot) {
         lock.withLock { self.telemetryProvider = provider }
     }
 
-    public func setOnPeerPaired(_ handler: @escaping @Sendable (SwarmNode) -> Void) {
+    public func setClusterRosterProvider(_ provider: @escaping @Sendable () -> ClusterRosterSnapshot) {
+        lock.withLock { self.clusterRosterProvider = provider }
+    }
+
+    /// Invoked on the host when a new peer completes 6-digit pairing; returns the updated ClusterRosterSnapshot to send back & gossip.
+    public func setOnPeerPaired(_ handler: @escaping @Sendable (SwarmNode) -> ClusterRosterSnapshot?) {
         lock.withLock { self.onPeerPaired = handler }
+    }
+
+    /// Invoked when a verified signed ClusterRosterSnapshot arrives (bool = forceAdopt, true on initial join).
+    public func setOnRosterReceived(_ handler: @escaping @Sendable (ClusterRosterSnapshot, Bool) -> Void) {
+        lock.withLock { self.onRosterReceived = handler }
+    }
+
+    public func setOnPeerTelemetryReceived(_ handler: @escaping @Sendable (String, NodeTelemetrySnapshot) -> Void) {
+        lock.withLock { self.onPeerTelemetryReceived = handler }
     }
 
     public func setOnDiscoveredPeersChanged(_ handler: @escaping @Sendable ([DiscoveredPeer]) -> Void) {
@@ -169,8 +228,32 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         lock.withLock { activePairingSession }
     }
 
-    public func pinPeer(nodeID: String, fingerprint: String) {
-        lock.withLock { pinnedPeers[nodeID] = fingerprint }
+    public func pinPeer(nodeID: String, fingerprint: String, publicKeyBase64: String? = nil) {
+        guard !nodeID.isEmpty, !fingerprint.isEmpty else { return }
+        lock.withLock {
+            pinnedPeers[nodeID] = fingerprint
+            if let pub = publicKeyBase64, !pub.isEmpty {
+                peerPublicKeys[nodeID] = pub
+            }
+        }
+    }
+
+    public func registerPeerEndpoint(_ endpoint: KnownPeerEndpoint) {
+        guard endpoint.nodeID != identity.nodeID, !endpoint.host.isEmpty, endpoint.port > 0 else { return }
+        lock.withLock {
+            peerEndpoints[endpoint.nodeID] = endpoint
+            if !endpoint.tlsFingerprint.isEmpty {
+                pinnedPeers[endpoint.nodeID] = endpoint.tlsFingerprint
+            }
+        }
+    }
+
+    public func allKnownEndpoints() -> [KnownPeerEndpoint] {
+        lock.withLock { Array(peerEndpoints.values) }
+    }
+
+    public func allPublicKeys() -> [String: String] {
+        lock.withLock { peerPublicKeys }
     }
 
     public func pinnedFingerprint(for nodeID: String) -> String? {
@@ -183,7 +266,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         fixedPairingCode: String? = nil,
         advertiseBonjour: Bool = true
     ) async throws -> (port: UInt16, session: PairingCodeSession) {
+        let hadListener = lock.withLock { self.listener != nil }
         stopHosting()
+        if hadListener { try? await Task.sleep(for: .milliseconds(60)) }
         let session = PairingCodeSession(hostFingerprint: identity.tlsFingerprint, fixedCode: fixedPairingCode)
         lock.withLock { self.activePairingSession = session }
 
@@ -295,6 +380,10 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         try await startConnection(conn, timeout: 5.0)
         defer { conn.cancel() }
 
+        let myListenPort = lock.withLock { self.listeningPort }
+        let localSnapshot = lock.withLock { self.telemetryProvider }?() ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
+        let mySignedStatus = try? identity.sign(localSnapshot)
+
         let hello = PeerWireMessage(
             kind: .pairHello,
             nodeID: identity.nodeID,
@@ -302,7 +391,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             chipName: localInfo.chipName,
             memoryTotalGB: localInfo.memoryTotalGB,
             tlsFingerprint: identity.tlsFingerprint,
-            publicKeyBase64: identity.publicKeyBase64
+            publicKeyBase64: identity.publicKeyBase64,
+            listeningPort: myListenPort,
+            hostAddress: (trimmedHost.lowercased() == "localhost" || trimmedHost == "127.0.0.1" || trimmedHost == "::1") ? trimmedHost : nil
         )
         try await sendMessage(hello, on: conn)
 
@@ -326,8 +417,11 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             memoryTotalGB: localInfo.memoryTotalGB,
             tlsFingerprint: identity.tlsFingerprint,
             publicKeyBase64: identity.publicKeyBase64,
+            listeningPort: myListenPort,
+            hostAddress: (trimmedHost.lowercased() == "localhost" || trimmedHost == "127.0.0.1" || trimmedHost == "::1") ? trimmedHost : nil,
             nonce: nonce,
-            proof: proof
+            proof: proof,
+            signedStatus: mySignedStatus
         )
         try await sendMessage(verifyMsg, on: conn)
 
@@ -346,7 +440,25 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             }
         }
 
-        pinPeer(nodeID: reply.nodeID, fingerprint: reply.tlsFingerprint)
+        let effectivePSK = reply.clusterPSK ?? trimmedCode
+        pinPeer(nodeID: reply.nodeID, fingerprint: reply.tlsFingerprint, publicKeyBase64: reply.publicKeyBase64)
+        registerPeerEndpoint(KnownPeerEndpoint(
+            nodeID: reply.nodeID,
+            host: trimmedHost,
+            port: port,
+            psk: effectivePSK,
+            tlsFingerprint: reply.tlsFingerprint
+        ))
+
+        // Verify & import transitive cluster roster if host provided one
+        if let signedRoster = reply.signedRoster {
+            guard signedRoster.verify(expectedFingerprint: reply.tlsFingerprint) else {
+                throw PairingError.invalidSignature
+            }
+            importTransitivePins(from: signedRoster.payload, clusterPSK: effectivePSK)
+            let rosterCB = lock.withLock { self.onRosterReceived }
+            rosterCB?(signedRoster.payload, true)
+        }
 
         let node = SwarmNode(
             id: reply.nodeID,
@@ -358,8 +470,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             linkType: probe.linkType,
             linkRTTMs: probe.rttMs,
             linkGoodputGbps: probe.goodputGbps > 0 ? probe.goodputGbps : InterfaceClassifier.estimatedBandwidthGbps(for: probe.linkType),
-            computeRole: .shardedWorker,
-            resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
+            computeRole: .coordinator,
+            resilience: ResilienceFlags(owner: true, doctor: false, witness: false),
             lifecycleState: .active,
             tlsFingerprint: reply.tlsFingerprint,
             isLocal: false,
@@ -367,7 +479,18 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             telemetry: reply.signedStatus?.payload ?? NodeTelemetrySnapshot(memoryTotalGB: reply.memoryTotalGB),
             footnote: "paired · TLS pinned"
         )
-        return PairedPeerResult(node: node, verifiedStatus: reply.signedStatus)
+
+        // Ensure our own listener accepts the shared cluster PSK so host & transitive peers can push back to us!
+        if myListenPort > 0 && currentPairingSession()?.code != effectivePSK {
+            _ = try? await startHosting(port: myListenPort, fixedPairingCode: effectivePSK, advertiseBonjour: false)
+        }
+
+        return PairedPeerResult(
+            node: node,
+            verifiedStatus: reply.signedStatus,
+            verifiedRoster: reply.signedRoster,
+            clusterPSK: effectivePSK
+        )
     }
 
     public func fetchSignedStatus(host: String, port: UInt16, code: String, expectedFingerprint: String) async throws -> SignedStatusEnvelope<NodeTelemetrySnapshot> {
@@ -389,6 +512,90 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         return envelope
     }
 
+    /// Sends our signed live telemetry & signed ClusterRosterSnapshot to every known peer and merges their reply.
+    public func broadcastRosterAndTelemetry(_ roster: ClusterRosterSnapshot) async {
+        let endpoints = allKnownEndpoints()
+        guard !endpoints.isEmpty else { return }
+        let localSnap = lock.withLock { self.telemetryProvider }?() ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
+        guard let signedRoster = try? identity.sign(roster),
+              let signedStatus = try? identity.sign(localSnap) else { return }
+        let myPort = lock.withLock { self.listeningPort }
+
+        await withTaskGroup(of: Void.self) { group in
+            for ep in endpoints {
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    await self.syncWithSinglePeer(
+                        endpoint: ep,
+                        signedRoster: signedRoster,
+                        signedStatus: signedStatus,
+                        listeningPort: myPort
+                    )
+                }
+            }
+        }
+    }
+
+    private func syncWithSinglePeer(
+        endpoint: KnownPeerEndpoint,
+        signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>,
+        signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>,
+        listeningPort: UInt16
+    ) async {
+        guard let nwPort = NWEndpoint.Port(rawValue: endpoint.port) else { return }
+        let params = TLSChannelBuilder.makePSKParameters(sharedSecret: endpoint.psk)
+        let conn = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(endpoint.host), port: nwPort), using: params)
+        do {
+            try await startConnection(conn, timeout: 2.5)
+            defer { conn.cancel() }
+
+            let msg = PeerWireMessage(
+                kind: .rosterSync,
+                nodeID: identity.nodeID,
+                displayName: localInfo.displayName,
+                chipName: localInfo.chipName,
+                memoryTotalGB: localInfo.memoryTotalGB,
+                tlsFingerprint: identity.tlsFingerprint,
+                publicKeyBase64: identity.publicKeyBase64,
+                listeningPort: listeningPort,
+                signedStatus: signedStatus,
+                signedRoster: signedRoster,
+                clusterPSK: endpoint.psk
+            )
+            try await sendMessage(msg, on: conn)
+            let ack = try await receiveMessage(on: conn)
+            guard ack.kind == .rosterAck else { return }
+
+            let expectedFP = pinnedFingerprint(for: ack.nodeID) ?? endpoint.tlsFingerprint
+            if let peerStatus = ack.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
+                let cb = lock.withLock { self.onPeerTelemetryReceived }
+                cb?(ack.nodeID, peerStatus.payload)
+            }
+            if let peerRoster = ack.signedRoster, peerRoster.verify(expectedFingerprint: expectedFP) {
+                importTransitivePins(from: peerRoster.payload, clusterPSK: endpoint.psk)
+                let cb = lock.withLock { self.onRosterReceived }
+                cb?(peerRoster.payload, false)
+            }
+        } catch {
+            // Peer temporarily unreachable; Doctor / Self-Heal monitors liveness
+        }
+    }
+
+    private func importTransitivePins(from roster: ClusterRosterSnapshot, clusterPSK: String) {
+        for member in roster.members where member.nodeID != identity.nodeID {
+            pinPeer(nodeID: member.nodeID, fingerprint: member.tlsFingerprint, publicKeyBase64: member.publicKeyBase64)
+            if !member.hostAddress.isEmpty, member.port > 0, !clusterPSK.isEmpty {
+                registerPeerEndpoint(KnownPeerEndpoint(
+                    nodeID: member.nodeID,
+                    host: member.hostAddress,
+                    port: member.port,
+                    psk: clusterPSK,
+                    tlsFingerprint: member.tlsFingerprint
+                ))
+            }
+        }
+    }
+
     private func handleIncomingConnection(_ conn: NWConnection) {
         conn.start(queue: queue)
         Task {
@@ -397,7 +604,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
             switch first.kind {
             case .statusRequest:
-                let snapshot = lock.withLock { telemetryProvider?() } ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
+                let snapshot = lock.withLock { self.telemetryProvider }?() ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
                 let signed = try? identity.sign(snapshot)
                 let resp = PeerWireMessage(
                     kind: .statusResponse,
@@ -410,6 +617,42 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     signedStatus: signed
                 )
                 try? await sendMessage(resp, on: conn)
+
+            case .rosterSync:
+                let expectedFP = pinnedFingerprint(for: first.nodeID)
+                let effectivePSK = first.clusterPSK ?? currentPairingSession()?.code ?? ""
+
+                if let peerStatus = first.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
+                    pinPeer(nodeID: first.nodeID, fingerprint: peerStatus.tlsFingerprint, publicKeyBase64: peerStatus.signerPublicKeyBase64)
+                    let cb = lock.withLock { self.onPeerTelemetryReceived }
+                    cb?(first.nodeID, peerStatus.payload)
+                }
+                if let incomingRoster = first.signedRoster, incomingRoster.verify(expectedFingerprint: expectedFP) {
+                    importTransitivePins(from: incomingRoster.payload, clusterPSK: effectivePSK)
+                    let cb = lock.withLock { self.onRosterReceived }
+                    cb?(incomingRoster.payload, false)
+                }
+
+                let mySnap = lock.withLock { self.telemetryProvider }?() ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
+                let mySignedSnap = try? identity.sign(mySnap)
+                let myRoster = lock.withLock { self.clusterRosterProvider }?()
+                let mySignedRoster = myRoster.flatMap { try? identity.sign($0) }
+
+                let ack = PeerWireMessage(
+                    kind: .rosterAck,
+                    nodeID: identity.nodeID,
+                    displayName: localInfo.displayName,
+                    chipName: localInfo.chipName,
+                    memoryTotalGB: localInfo.memoryTotalGB,
+                    tlsFingerprint: identity.tlsFingerprint,
+                    publicKeyBase64: identity.publicKeyBase64,
+                    listeningPort: lock.withLock { self.listeningPort },
+                    signedStatus: mySignedSnap,
+                    signedRoster: mySignedRoster,
+                    clusterPSK: effectivePSK
+                )
+                try? await sendMessage(ack, on: conn)
+                try? await Task.sleep(for: .milliseconds(25))
 
             case .pairHello:
                 guard let session = currentPairingSession(), !session.isExpired else {
@@ -426,6 +669,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     memoryTotalGB: localInfo.memoryTotalGB,
                     tlsFingerprint: identity.tlsFingerprint,
                     publicKeyBase64: identity.publicKeyBase64,
+                    listeningPort: lock.withLock { self.listeningPort },
                     nonce: nonce
                 )
                 try? await sendMessage(challenge, on: conn)
@@ -439,8 +683,51 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     return
                 }
 
-                pinPeer(nodeID: verifyMsg.nodeID, fingerprint: verifyMsg.tlsFingerprint)
-                let snapshot = lock.withLock { telemetryProvider?() } ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
+                // Verify joiner's live signed telemetry if present
+                var joinerTelemetry = NodeTelemetrySnapshot(memoryTotalGB: verifyMsg.memoryTotalGB)
+                if let jSigned = verifyMsg.signedStatus, jSigned.verify(expectedFingerprint: verifyMsg.tlsFingerprint) {
+                    joinerTelemetry = jSigned.payload
+                }
+
+                let joinerHost = verifyMsg.hostAddress ?? remoteHostString(from: conn) ?? "127.0.0.1"
+                let joinerPort = verifyMsg.listeningPort ?? 0
+
+                pinPeer(nodeID: verifyMsg.nodeID, fingerprint: verifyMsg.tlsFingerprint, publicKeyBase64: verifyMsg.publicKeyBase64)
+                if joinerPort > 0 {
+                    registerPeerEndpoint(KnownPeerEndpoint(
+                        nodeID: verifyMsg.nodeID,
+                        host: joinerHost,
+                        port: joinerPort,
+                        psk: session.code,
+                        tlsFingerprint: verifyMsg.tlsFingerprint
+                    ))
+                }
+
+                let pairedNode = SwarmNode(
+                    id: verifyMsg.nodeID,
+                    displayName: verifyMsg.displayName,
+                    chipName: verifyMsg.chipName,
+                    memoryTotalGB: verifyMsg.memoryTotalGB,
+                    hostAddress: joinerHost,
+                    port: joinerPort,
+                    linkType: joinerHost == "localhost" ? .loopback : InterfaceClassifier.preferredLinkType(),
+                    linkRTTMs: 0.4,
+                    linkGoodputGbps: InterfaceClassifier.estimatedBandwidthGbps(for: joinerHost == "localhost" ? .loopback : InterfaceClassifier.preferredLinkType()),
+                    computeRole: .shardedWorker,
+                    resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
+                    lifecycleState: .active,
+                    tlsFingerprint: verifyMsg.tlsFingerprint,
+                    isLocal: false,
+                    lastSeen: Date(),
+                    telemetry: joinerTelemetry,
+                    footnote: "paired · TLS pinned"
+                )
+
+                let onPaired = lock.withLock { self.onPeerPaired }
+                let updatedRoster = onPaired?(pairedNode) ?? lock.withLock { self.clusterRosterProvider }?()
+                let signedRoster = updatedRoster.flatMap { try? identity.sign($0) }
+
+                let snapshot = lock.withLock { self.telemetryProvider }?() ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
                 let signed = try? identity.sign(snapshot)
                 let accept = PeerWireMessage(
                     kind: .pairAccepted,
@@ -450,36 +737,37 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     memoryTotalGB: localInfo.memoryTotalGB,
                     tlsFingerprint: identity.tlsFingerprint,
                     publicKeyBase64: identity.publicKeyBase64,
-                    signedStatus: signed
+                    listeningPort: lock.withLock { self.listeningPort },
+                    signedStatus: signed,
+                    signedRoster: signedRoster,
+                    clusterPSK: session.code
                 )
                 try? await sendMessage(accept, on: conn)
+                try? await Task.sleep(for: .milliseconds(40))
 
-                let pairedNode = SwarmNode(
-                    id: verifyMsg.nodeID,
-                    displayName: verifyMsg.displayName,
-                    chipName: verifyMsg.chipName,
-                    memoryTotalGB: verifyMsg.memoryTotalGB,
-                    hostAddress: "localhost",
-                    port: 0,
-                    linkType: InterfaceClassifier.preferredLinkType(),
-                    linkRTTMs: 0.4,
-                    linkGoodputGbps: InterfaceClassifier.estimatedBandwidthGbps(for: InterfaceClassifier.preferredLinkType()),
-                    computeRole: .shardedWorker,
-                    resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
-                    lifecycleState: .active,
-                    tlsFingerprint: verifyMsg.tlsFingerprint,
-                    isLocal: false,
-                    lastSeen: Date(),
-                    telemetry: NodeTelemetrySnapshot(memoryTotalGB: verifyMsg.memoryTotalGB),
-                    footnote: "paired · TLS pinned"
-                )
-                let cb = lock.withLock { onPeerPaired }
-                cb?(pairedNode)
+                // Immediately gossip updated signed roster to all previously paired peers (transitive mesh!)
+                if let rosterToGossip = updatedRoster {
+                    Task {
+                        await self.broadcastRosterAndTelemetry(rosterToGossip)
+                    }
+                }
 
             default:
                 break
             }
         }
+    }
+
+    private func remoteHostString(from conn: NWConnection) -> String? {
+        if case let .hostPort(host, _) = conn.endpoint {
+            switch host {
+            case .name(let name, _): return name
+            case .ipv4(let addr): return "\(addr)"
+            case .ipv6(let addr): return "\(addr)"
+            @unknown default: return nil
+            }
+        }
+        return nil
     }
 
     private func startConnection(_ conn: NWConnection, timeout: TimeInterval) async throws {
@@ -523,7 +811,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         var payload = try encoder.encode(msg)
-        payload.append(0x0A) // newline-delimited JSON
+        payload.append(0x0A)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             conn.send(content: payload, completion: .contentProcessed { err in
                 if let err {
@@ -535,11 +823,14 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         }
     }
 
-    private func receiveMessage(on conn: NWConnection) async throws -> PeerWireMessage {
+    private func receiveMessage(on conn: NWConnection, timeout: TimeInterval = 3.0) async throws -> PeerWireMessage {
+        let timer = DispatchWorkItem { conn.cancel() }
+        queue.asyncAfter(deadline: .now() + timeout, execute: timer)
+        defer { timer.cancel() }
         var buffer = Data()
         while true {
             let chunk: Data = try await withCheckedThrowingContinuation { continuation in
-                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { data, _, isComplete, error in
                     if let error {
                         continuation.resume(throwing: PairingError.connectionFailed(error.localizedDescription))
                     } else if let data, !data.isEmpty {
@@ -558,7 +849,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 decoder.dateDecodingStrategy = .iso8601
                 return try decoder.decode(PeerWireMessage.self, from: line)
             }
-            if buffer.count > 1_048_576 {
+            if buffer.count > 4_194_304 {
                 throw PairingError.connectionFailed("Message too large")
             }
         }
