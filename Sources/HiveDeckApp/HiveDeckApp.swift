@@ -1,0 +1,127 @@
+import SwiftUI
+import AppKit
+import HiveDeckCore
+import HiveDeckUI
+
+@MainActor
+final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate {
+    var desiredSize: NSSize = NSSize(width: 1440, height: 960)
+    var snapshotPath: String?
+    var vm: SwarmViewModel?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+
+        if let outPath = snapshotPath, let vm = vm {
+            let hosting = NSHostingView(rootView: HiveDeckRootView(vm: vm).frame(width: desiredSize.width, height: desiredSize.height))
+            hosting.frame = NSRect(origin: .zero, size: desiredSize)
+            let win = NSWindow(
+                contentRect: NSRect(origin: .zero, size: desiredSize),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "HiveDeck"
+            win.contentView = hosting
+            win.center()
+            win.makeKeyAndOrderFront(nil)
+            hosting.layoutSubtreeIfNeeded()
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                hosting.layoutSubtreeIfNeeded()
+                let bounds = hosting.bounds
+                if let rep = hosting.bitmapImageRepForCachingDisplay(in: bounds) {
+                    hosting.cacheDisplay(in: bounds, to: rep)
+                    if let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: outPath))
+                    }
+                }
+                vm.stopTimers()
+                NSApp.terminate(nil)
+            }
+            return
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, let win = NSApp.windows.first else { return }
+            win.title = "HiveDeck"
+            win.setContentSize(self.desiredSize)
+            win.center()
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+@main
+struct HiveDeckApp: App {
+    @NSApplicationDelegateAdaptor(HiveDeckAppDelegate.self) var appDelegate
+    @State private var vm: SwarmViewModel
+
+    init() {
+        let args = ProcessInfo.processInfo.arguments
+        let useFixture = args.contains("--fixture")
+        let openChatDrawer = args.contains("--chat-drawer")
+
+        var initialTab: HiveDeckTab = .fleet
+        if let idx = args.firstIndex(of: "--tab"), idx + 1 < args.count {
+            let raw = args[idx + 1].uppercased()
+            if let parsed = HiveDeckTab(rawValue: raw) {
+                initialTab = parsed
+            }
+        }
+
+        var initialTheme: HiveDeckThemeMode = .slate
+        if let idx = args.firstIndex(of: "--theme"), idx + 1 < args.count {
+            let raw = args[idx + 1].lowercased()
+            if raw == "huddy" { initialTheme = .huddy }
+        }
+
+        var width: CGFloat = 1440
+        var height: CGFloat = 960
+        if let idx = args.firstIndex(of: "--width"), idx + 1 < args.count, let w = Double(args[idx + 1]) {
+            width = CGFloat(w)
+        }
+        if let idx = args.firstIndex(of: "--height"), idx + 1 < args.count, let h = Double(args[idx + 1]) {
+            height = CGFloat(h)
+        }
+
+        var snapPath: String? = nil
+        if let idx = args.firstIndex(of: "--snapshot"), idx + 1 < args.count {
+            snapPath = args[idx + 1]
+        }
+
+        let model = SwarmViewModel(
+            useFixtureSwarm: useFixture,
+            initialTab: initialTab,
+            initialTheme: initialTheme,
+            openChatDrawer: openChatDrawer
+        )
+        _vm = State(initialValue: model)
+        appDelegate.desiredSize = NSSize(width: width, height: height)
+        appDelegate.snapshotPath = snapPath
+        appDelegate.vm = model
+    }
+
+    var body: some Scene {
+        WindowGroup("HiveDeck") {
+            HiveDeckRootView(vm: vm)
+                .frame(minWidth: 780, minHeight: 560)
+        }
+        .windowStyle(.titleBar)
+        .defaultSize(width: 1440, height: 960)
+
+        Window("HiveDeck Chat", id: "hivedeck-chat") {
+            HiveDeckChatView(vm: vm, presentationMode: .popoutWindow)
+                .padding(14)
+                .background(vm.palette.bg)
+                .frame(minWidth: 460, minHeight: 520)
+        }
+        .defaultSize(width: 560, height: 680)
+    }
+}

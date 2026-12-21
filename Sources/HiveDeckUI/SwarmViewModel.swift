@@ -1,0 +1,716 @@
+import Foundation
+import SwiftUI
+import Observation
+import HiveDeckCore
+import HiveDeckDiscovery
+import HiveDeckTelemetry
+import HiveDeckMLX
+import HiveDeckResilience
+
+public enum HiveDeckTab: String, CaseIterable, Identifiable, Sendable {
+    case fleet = "FLEET"
+    case chat = "CHAT"
+    case roles = "ROLES"
+    case telemetry = "TELEMETRY"
+    case models = "MODELS"
+    case resilience = "RESILIENCE"
+    case settings = "SETTINGS"
+
+    public var id: String { rawValue }
+}
+
+public struct SwarmFeedEntry: Identifiable, Equatable, Sendable {
+    public enum Kind: String, Sendable {
+        case heartbeat = "HEARTBEAT"
+        case recovery = "SELF-HEAL"
+        case link = "LINK"
+        case parity = "PARITY"
+        case audit = "DOCTOR"
+    }
+
+    public let id: String
+    public let timestamp: Date
+    public let kind: Kind
+    public let roleTag: String
+    public let message: String
+    public let isAlert: Bool
+
+    public init(id: String = UUID().uuidString, timestamp: Date = Date(), kind: Kind, roleTag: String, message: String, isAlert: Bool = false) {
+        self.id = id
+        self.timestamp = timestamp
+        self.kind = kind
+        self.roleTag = roleTag
+        self.message = message
+        self.isAlert = isAlert
+    }
+}
+
+@MainActor
+@Observable
+public final class SwarmViewModel {
+    public var selectedTab: HiveDeckTab = .fleet
+    public var themeMode: HiveDeckThemeMode = .slate
+    public var plan: SwarmPlan
+    public var compositor: CompositorMetrics
+    public var pendingPreview: PlanActionPreview?
+    public var undoStack: [UndoRecord] = []
+    public var showPairingSheet: Bool = false
+    public var discoveredPeers: [DiscoveredPeer] = []
+    public var pairingCode: String = "000000"
+    public var pairingRemainingText: String = "5:00"
+    public var localTLSFingerprint: String = ""
+    public var listeningPort: UInt16 = 0
+
+    // Manual pairing form state (preserved on error)
+    public var manualHost: String = ""
+    public var manualPort: String = ""
+    public var manualCode: String = ""
+    public var pairingErrorMessage: String?
+    public var pairingSuccessMessage: String?
+    public var isPairingInFlight: Bool = false
+
+    // MLX Inference & Parity state
+    public var promptInput: String = "Explain in one crisp sentence why Apple Silicon unified memory speeds up MLX inference."
+    public var isRunningInference: Bool = false
+    public var lastInferenceResult: InferenceResult?
+    public var lastParityResult: ParityGateResult?
+    public var inferenceErrorMessage: String?
+
+    // Shared Chat Store (synced across CHAT tab, Fleet slide-over drawer, and Pop-Out macOS Window)
+    public var chatMessages: [HiveDeckChatMessage] = []
+    public var chatDraft: String = ""
+    public var isChatDrawerOpen: Bool = false
+
+    // Resilience & Event Feed
+    public var doctorReport: DoctorHealthReport?
+    public var eventFeed: [SwarmFeedEntry] = []
+    public var statusBanner: String?
+
+    private let planner = RolePlanner()
+    public let identity: NodeIdentity
+    public let discovery: PeerDiscoveryService
+    public let telemetryCollector: UserlandTelemetryCollector
+    public let mlxEngine: MLXRuntimeEngine
+    public let resilienceEngine: ResilienceEngine
+
+    private var telemetryTimer: Timer?
+    private var heartbeatCounter: Int = 0
+    private let fixtureMode: Bool
+
+    public init(useFixtureSwarm: Bool = false, initialTab: HiveDeckTab = .fleet, initialTheme: HiveDeckThemeMode = .slate, openChatDrawer: Bool = false) {
+        self.fixtureMode = useFixtureSwarm
+        self.selectedTab = initialTab
+        self.themeMode = initialTheme
+        self.isChatDrawerOpen = openChatDrawer
+
+        let id = NodeIdentity()
+        self.identity = id
+        self.localTLSFingerprint = id.shortFingerprint
+        self.discovery = PeerDiscoveryService(identity: id)
+        self.telemetryCollector = UserlandTelemetryCollector()
+        self.mlxEngine = MLXRuntimeEngine()
+        self.resilienceEngine = ResilienceEngine()
+
+        if useFixtureSwarm {
+            let built = Self.makeGenericFixtureSwarm(localIdentity: id)
+            self.plan = built.plan
+            self.compositor = built.compositor
+            self.eventFeed = built.feed
+            self.chatMessages = [
+                HiveDeckChatMessage(
+                    role: .user,
+                    content: "State in one crisp sentence why Apple Silicon unified memory accelerates MLX inference."
+                ),
+                HiveDeckChatMessage(
+                    role: .assistant,
+                    content: "Apple Silicon's unified memory lets CPU and GPU share model weights and KV caches with zero PCIe copies, enabling high-bandwidth MLX token generation across the swarm.",
+                    metrics: ChatTurnMetrics(
+                        decodeTokPerSec: 158.4,
+                        prefillTokPerSec: 1420,
+                        tokensGenerated: 32,
+                        prefixCacheHitRate: 0.86,
+                        deviceName: "Device(gpu, 0)"
+                    )
+                )
+            ]
+        } else {
+            let localInfo = LocalHostDetector.detect()
+            let initialSnap = telemetryCollector.sample()
+            let preferredLink = InterfaceClassifier.preferredLinkType()
+            let localNode = SwarmNode(
+                id: id.nodeID,
+                displayName: localInfo.displayName,
+                chipName: localInfo.chipName,
+                memoryTotalGB: localInfo.memoryTotalGB,
+                hostAddress: "localhost",
+                port: 0,
+                linkType: preferredLink,
+                linkRTTMs: 0.2,
+                linkGoodputGbps: InterfaceClassifier.estimatedBandwidthGbps(for: preferredLink),
+                computeRole: .coordinator,
+                resilience: ResilienceFlags(owner: true, doctor: true, witness: true),
+                lifecycleState: .active,
+                tlsFingerprint: id.tlsFingerprint,
+                isLocal: true,
+                lastSeen: Date(),
+                telemetry: initialSnap,
+                footnote: "this Mac · runs HiveDeck"
+            )
+            self.plan = SwarmPlan(
+                modelID: MLXModelDescriptor.defaultCatalog[0].modelID,
+                estimatedModelGB: MLXModelDescriptor.defaultCatalog[0].estimatedMemoryGB,
+                distributionMode: .singleNode,
+                nodes: [localNode],
+                revision: 1
+            )
+            self.compositor = CompositorMetrics(
+                prefixCacheHitRate: 0.0,
+                speculativeAcceptRate: 0.0,
+                speedupVsSingleMac: 1.0,
+                draftDepth: 2,
+                parityStatus: .pending
+            )
+            self.eventFeed = [
+                SwarmFeedEntry(kind: .heartbeat, roleTag: "OWNER", message: "Local coordinator \(localInfo.displayName) online · pure-userland telemetry active", isAlert: false),
+                SwarmFeedEntry(kind: .heartbeat, roleTag: "DOCTOR", message: "Metal/IOKit 1 Hz HUD running (zero admin prompts)", isAlert: false),
+                SwarmFeedEntry(kind: .link, roleTag: "WITNESS", message: "Ready for 6-digit TLS-pinned peer pairing via Bonjour or manual host", isAlert: false)
+            ]
+        }
+
+        wireDiscovery()
+        startTimers()
+    }
+
+    public var palette: HiveDeckPalette {
+        HiveDeckPalette.forMode(themeMode)
+    }
+
+    public var quorumStatus: QuorumStatus {
+        resilienceEngine.verifyQuorum(in: plan)
+    }
+
+    public var availableLinks: [LinkType] {
+        let present = Set(plan.visibleNodes.map(\.linkType))
+        let ordered: [LinkType] = [.thunderbolt, .ethernet, .wifi]
+        let filtered = ordered.filter { present.contains($0) }
+        return filtered.isEmpty ? [.ethernet] : filtered
+    }
+
+    private func wireDiscovery() {
+        let collector = self.telemetryCollector
+        discovery.setTelemetryProvider {
+            collector.sample()
+        }
+        discovery.setOnDiscoveredPeersChanged { [weak self] peers in
+            Task { @MainActor in
+                self?.discoveredPeers = peers
+            }
+        }
+        discovery.setOnPeerPaired { [weak self] newNode in
+            Task { @MainActor in
+                guard let self else { return }
+                if !self.plan.nodes.contains(where: { $0.id == newNode.id }) {
+                    self.plan.nodes.append(newNode)
+                    self.plan.distributionMode = .pipeline
+                    self.plan.revision += 1
+                    self.appendFeed(kind: .link, roleTag: "OWNER", message: "Paired \(newNode.displayName) (TLS pinned · \(newNode.linkType.rawValue))")
+                }
+            }
+        }
+
+        Task {
+            do {
+                let (port, session) = try await discovery.startHosting(port: 0, advertiseBonjour: true)
+                self.listeningPort = port
+                self.pairingCode = session.code
+                self.pairingRemainingText = session.formattedRemaining
+                self.discovery.startBrowsing()
+            } catch {
+                let fallback = PairingCodeSession(hostFingerprint: identity.tlsFingerprint)
+                self.pairingCode = fallback.code
+                self.pairingRemainingText = fallback.formattedRemaining
+            }
+        }
+    }
+
+    private func startTimers() {
+        telemetryTimer?.invalidate()
+        telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.tickTelemetry()
+            }
+        }
+    }
+
+    public func stopTimers() {
+        telemetryTimer?.invalidate()
+        telemetryTimer = nil
+        discovery.stopHosting()
+        discovery.stopBrowsing()
+    }
+
+    private func tickTelemetry() {
+        let snap = telemetryCollector.sample()
+        if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }) {
+            if fixtureMode {
+                // Keep fixture decode/kv metrics while updating live GPU/RAM/thermal from real local Metal/IOKit
+                var merged = plan.nodes[localIdx].telemetry
+                merged.gpuUtilizationPercent = snap.gpuUtilizationPercent > 0 ? snap.gpuUtilizationPercent : merged.gpuUtilizationPercent
+                merged.memoryUsedGB = snap.memoryUsedGB > 0 ? snap.memoryUsedGB : merged.memoryUsedGB
+                merged.swapUsedMB = snap.swapUsedMB
+                merged.thermal = snap.thermal
+                merged.powerSource = snap.powerSource
+                merged.timestamp = snap.timestamp
+                plan.nodes[localIdx].telemetry = merged
+            } else {
+                plan.nodes[localIdx].telemetry = snap
+            }
+            plan.nodes[localIdx].lastSeen = Date()
+        }
+
+        if let session = discovery.currentPairingSession() {
+            if session.isExpired {
+                regeneratePairingCode()
+            } else {
+                pairingCode = session.code
+                pairingRemainingText = session.formattedRemaining
+            }
+        }
+
+        heartbeatCounter += 1
+        if heartbeatCounter % 15 == 0 {
+            let q = quorumStatus
+            appendFeed(
+                kind: .heartbeat,
+                roleTag: "WITNESS",
+                message: "Ring heartbeat OK · epoch \(q.leaseEpoch) · \(plan.activeNodes.count) active / \(plan.standbyNodes.count) standby"
+            )
+        }
+    }
+
+    public func regeneratePairingCode() {
+        Task {
+            do {
+                let (port, session) = try await discovery.startHosting(port: listeningPort, advertiseBonjour: true)
+                self.listeningPort = port
+                self.pairingCode = session.code
+                self.pairingRemainingText = session.formattedRemaining
+                appendFeed(kind: .link, roleTag: "OWNER", message: "Rotated 6-digit TLS pairing code (expires in 5:00)")
+            } catch {
+                let session = PairingCodeSession(hostFingerprint: identity.tlsFingerprint)
+                self.pairingCode = session.code
+                self.pairingRemainingText = session.formattedRemaining
+            }
+        }
+    }
+
+    public func pairManually() {
+        pairingErrorMessage = nil
+        pairingSuccessMessage = nil
+        let host = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = manualCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            pairingErrorMessage = "Enter a peer hostname or IP address (e.g. mac-studio.local)."
+            return
+        }
+        guard let port = UInt16(manualPort.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else {
+            pairingErrorMessage = "Enter a valid TCP port (1–65535)."
+            return
+        }
+        guard code.count == 6, code.allSatisfy(\.isNumber) else {
+            pairingErrorMessage = "Enter the 6-digit numeric pairing code shown on the peer Mac."
+            return
+        }
+
+        isPairingInFlight = true
+        Task {
+            defer { self.isPairingInFlight = false }
+            do {
+                let result = try await discovery.pairWithHost(host: host, port: port, code: code)
+                if !plan.nodes.contains(where: { $0.id == result.node.id }) {
+                    plan.nodes.append(result.node)
+                }
+                plan.distributionMode = .pipeline
+                plan.revision += 1
+                pairingSuccessMessage = "Paired \(result.node.displayName) with TLS pin \(result.node.tlsFingerprint.prefix(12))…"
+                appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(result.node.linkType.rawValue)")
+            } catch {
+                // Keep user input intact on error
+                pairingErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Two-Layer Role & Lifecycle Mutations (with Preview/Confirm & Undo)
+
+    public func requestComputeRoleChange(nodeID: String, role: ComputeRole) {
+        if let preview = planner.previewComputeRoleChange(plan: plan, nodeID: nodeID, newRole: role) {
+            applyPreviewImmediately(preview)
+        }
+    }
+
+    public func requestToggleResilience(nodeID: String, role: ResilienceRole) {
+        if let preview = planner.previewToggleResilience(plan: plan, nodeID: nodeID, role: role) {
+            applyPreviewImmediately(preview)
+        }
+    }
+
+    public func requestJoin(nodeID: String) {
+        pendingPreview = planner.previewJoin(plan: plan, nodeID: nodeID)
+    }
+
+    public func requestDrain(nodeID: String) {
+        pendingPreview = planner.previewDrain(plan: plan, nodeID: nodeID)
+    }
+
+    public func requestRemove(nodeID: String) {
+        pendingPreview = planner.previewRemove(plan: plan, nodeID: nodeID)
+    }
+
+    public func confirmPendingPreview() {
+        guard let preview = pendingPreview else { return }
+        applyPreviewImmediately(preview)
+        pendingPreview = nil
+    }
+
+    public func cancelPendingPreview() {
+        pendingPreview = nil
+    }
+
+    private func applyPreviewImmediately(_ preview: PlanActionPreview) {
+        let record = UndoRecord(description: preview.summary, previousPlan: plan)
+        undoStack.append(record)
+        if undoStack.count > 20 { undoStack.removeFirst() }
+        plan = preview.proposedPlan
+        statusBanner = preview.summary
+        appendFeed(kind: .heartbeat, roleTag: "OWNER", message: preview.summary)
+    }
+
+    public func undoLastChange() {
+        guard let last = undoStack.popLast() else { return }
+        plan = last.previousPlan
+        statusBanner = "Undid: \(last.description)"
+        appendFeed(kind: .recovery, roleTag: "OWNER", message: "Rolled back: \(last.description)")
+    }
+
+    // MARK: - MLX Inference, Parity, Doctor & Self-Heal
+
+    public func toggleChatDrawer() {
+        isChatDrawerOpen.toggle()
+    }
+
+    public func clearChat() {
+        chatMessages.removeAll()
+        inferenceErrorMessage = nil
+    }
+
+    public func sendChatMessage() {
+        let trimmed = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            inferenceErrorMessage = "Enter a message to send to the MLX swarm."
+            return
+        }
+        inferenceErrorMessage = nil
+        chatMessages.append(HiveDeckChatMessage(role: .user, content: trimmed))
+        chatDraft = ""
+        isRunningInference = true
+        let activePlan = plan
+        let req = InferenceRequest(prompt: trimmed, modelID: plan.modelID, maxTokens: 64, deterministic: true)
+
+        Task {
+            defer { self.isRunningInference = false }
+            do {
+                let res = try await mlxEngine.runInference(request: req, plan: activePlan, telemetryCollector: telemetryCollector)
+                self.lastInferenceResult = res
+                self.compositor = mlxEngine.compositorMetrics
+                let metrics = ChatTurnMetrics(
+                    decodeTokPerSec: res.decodeTokPerSec,
+                    prefillTokPerSec: res.prefillTokPerSec,
+                    tokensGenerated: res.tokensGenerated,
+                    prefixCacheHitRate: res.prefixCacheHitRate,
+                    deviceName: res.deviceName
+                )
+                self.chatMessages.append(HiveDeckChatMessage(role: .assistant, content: res.generatedText, metrics: metrics))
+                if let localIdx = self.plan.nodes.firstIndex(where: { $0.isLocal }) {
+                    self.plan.nodes[localIdx].telemetry.decodeTokPerSec = res.decodeTokPerSec
+                    self.plan.nodes[localIdx].telemetry.prefillTokPerSec = res.prefillTokPerSec
+                    self.plan.nodes[localIdx].telemetry.kvCacheHitRate = res.prefixCacheHitRate
+                }
+                self.appendFeed(
+                    kind: .parity,
+                    roleTag: "DOCTOR",
+                    message: String(format: "Chat MLX turn: %.1f tok/s decode · %d tokens · KV hit %.0f%%", res.decodeTokPerSec, res.tokensGenerated, res.prefixCacheHitRate * 100)
+                )
+            } catch {
+                self.inferenceErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func runInferencePrompt() {
+        let prompt = promptInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else {
+            inferenceErrorMessage = "Enter a prompt to run MLX inference."
+            return
+        }
+        inferenceErrorMessage = nil
+        isRunningInference = true
+        let activePlan = plan
+        let req = InferenceRequest(prompt: prompt, modelID: plan.modelID, maxTokens: 48, deterministic: true)
+
+        Task {
+            defer { self.isRunningInference = false }
+            do {
+                let res = try await mlxEngine.runInference(request: req, plan: activePlan, telemetryCollector: telemetryCollector)
+                self.lastInferenceResult = res
+                self.compositor = mlxEngine.compositorMetrics
+                if let localIdx = self.plan.nodes.firstIndex(where: { $0.isLocal }) {
+                    self.plan.nodes[localIdx].telemetry.decodeTokPerSec = res.decodeTokPerSec
+                    self.plan.nodes[localIdx].telemetry.prefillTokPerSec = res.prefillTokPerSec
+                    self.plan.nodes[localIdx].telemetry.kvCacheHitRate = res.prefixCacheHitRate
+                }
+                self.appendFeed(
+                    kind: .parity,
+                    roleTag: "DOCTOR",
+                    message: String(format: "MLX inference complete: %.1f tok/s decode · %d tokens on %@", res.decodeTokPerSec, res.tokensGenerated, res.deviceName)
+                )
+            } catch {
+                self.inferenceErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func runParityGate() {
+        let prompt = promptInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectivePrompt = prompt.isEmpty ? "List three benefits of Apple Silicon unified memory." : prompt
+        inferenceErrorMessage = nil
+        isRunningInference = true
+        let activePlan = plan
+
+        Task {
+            defer { self.isRunningInference = false }
+            do {
+                let res = try await mlxEngine.runParityGate(
+                    prompt: effectivePrompt,
+                    modelID: activePlan.modelID,
+                    maxTokens: 28,
+                    plan: activePlan,
+                    telemetryCollector: telemetryCollector
+                )
+                self.lastParityResult = res
+                self.compositor = mlxEngine.compositorMetrics
+                self.appendFeed(
+                    kind: .parity,
+                    roleTag: "DOCTOR",
+                    message: res.summary,
+                    isAlert: !res.passed
+                )
+            } catch {
+                self.inferenceErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func runDoctorAudit() {
+        let activePlan = plan
+        let parity = lastParityResult
+        Task {
+            let (ready, detail) = await mlxEngine.checkRuntimeReadiness()
+            let report = resilienceEngine.runDoctorAudit(
+                plan: activePlan,
+                mlxReady: ready,
+                mlxDetail: detail,
+                parityResult: parity
+            )
+            self.doctorReport = report
+            self.appendFeed(
+                kind: .audit,
+                roleTag: "DOCTOR",
+                message: "Audit: \(report.passCount) pass, \(report.warnCount) warn, \(report.failCount) fail",
+                isAlert: !report.overallPassed
+            )
+        }
+    }
+
+    public func triggerSelfHealSimulation(nodeID: String? = nil) {
+        let targetID = nodeID
+            ?? plan.activeNodes.first(where: { $0.computeRole == .shardedWorker || $0.computeRole == .draftSpeculator })?.id
+            ?? plan.activeNodes.first?.id
+        guard let targetID else { return }
+
+        let prevPlan = plan
+        let (updated, event) = resilienceEngine.executeSelfHeal(
+            plan: plan,
+            failedNodeID: targetID,
+            reason: "Link timeout / missed 3 heartbeats",
+            speculator: mlxEngine.speculator
+        )
+        undoStack.append(UndoRecord(description: "Self-heal drain of \(event.failedNodeName)", previousPlan: prevPlan))
+        plan = updated
+        compositor.draftDepth = mlxEngine.speculator.draftDepth
+        appendFeed(
+            kind: .recovery,
+            roleTag: "DOCTOR",
+            message: event.actionsTaken.joined(separator: " "),
+            isAlert: true
+        )
+    }
+
+    private func appendFeed(kind: SwarmFeedEntry.Kind, roleTag: String, message: String, isAlert: Bool = false) {
+        eventFeed.insert(SwarmFeedEntry(kind: kind, roleTag: roleTag, message: message, isAlert: isAlert), at: 0)
+        if eventFeed.count > 24 { eventFeed.removeLast() }
+    }
+
+    /// Generic, 100% system-agnostic fixture swarm for UI snapshot verification (zero fleet names or IPs).
+    public static func makeGenericFixtureSwarm(localIdentity: NodeIdentity) -> (plan: SwarmPlan, compositor: CompositorMetrics, feed: [SwarmFeedEntry]) {
+        let nodeA = SwarmNode(
+            id: localIdentity.nodeID,
+            displayName: "Node-A",
+            chipName: "Apple Silicon Ultra · 128 GB",
+            memoryTotalGB: 128,
+            hostAddress: "localhost",
+            port: 51420,
+            linkType: .thunderbolt,
+            linkRTTMs: 0.3,
+            linkGoodputGbps: 18.0,
+            computeRole: .coordinator,
+            resilience: ResilienceFlags(owner: true, doctor: false, witness: false),
+            lifecycleState: .active,
+            tlsFingerprint: localIdentity.tlsFingerprint,
+            isLocal: true,
+            telemetry: NodeTelemetrySnapshot(
+                gpuUtilizationPercent: 62,
+                memoryUsedGB: 71,
+                memoryTotalGB: 128,
+                swapUsedMB: 128,
+                kvCacheHitRate: 0.88,
+                kvPressurePercent: 55,
+                decodeTokPerSec: 58.2,
+                prefillTokPerSec: 1420,
+                thermal: .nominal,
+                decodeHistory: [48, 52, 55, 51, 56, 59, 57, 60, 58, 58.2],
+                prefillHistory: [1200, 1340, 1280, 1410, 1390, 1450, 1400, 1420]
+            ),
+            footnote: "this Mac · runs HiveDeck"
+        )
+
+        let nodeB = SwarmNode(
+            id: "fixture-node-b",
+            displayName: "Node-B",
+            chipName: "Apple Silicon Max · 64 GB",
+            memoryTotalGB: 64,
+            hostAddress: "node-b.local",
+            port: 51421,
+            linkType: .thunderbolt,
+            linkRTTMs: 0.4,
+            linkGoodputGbps: 17.0,
+            computeRole: .shardedWorker,
+            resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
+            lifecycleState: .active,
+            tlsFingerprint: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            isLocal: false,
+            telemetry: NodeTelemetrySnapshot(
+                gpuUtilizationPercent: 71,
+                memoryUsedGB: 39,
+                memoryTotalGB: 64,
+                swapUsedMB: 64,
+                kvCacheHitRate: 0.84,
+                kvPressurePercent: 61,
+                decodeTokPerSec: 51.6,
+                prefillTokPerSec: 1310,
+                thermal: .nominal,
+                decodeHistory: [44, 46, 49, 50, 52, 49, 51, 53, 51.6],
+                prefillHistory: [1150, 1220, 1290, 1250, 1300, 1330, 1310]
+            ),
+            footnote: "paired · TLS pinned"
+        )
+
+        let nodeC = SwarmNode(
+            id: "fixture-node-c",
+            displayName: "Node-C",
+            chipName: "Apple Silicon · 24 GB",
+            memoryTotalGB: 24,
+            hostAddress: "node-c.local",
+            port: 51422,
+            linkType: .wifi,
+            linkRTTMs: 3.1,
+            linkGoodputGbps: 0.94,
+            computeRole: .draftSpeculator,
+            resilience: ResilienceFlags(owner: false, doctor: false, witness: true),
+            lifecycleState: .active,
+            tlsFingerprint: "1029384756abcdef1029384756abcdef",
+            isLocal: false,
+            telemetry: NodeTelemetrySnapshot(
+                gpuUtilizationPercent: 44,
+                memoryUsedGB: 8.2,
+                memoryTotalGB: 24,
+                swapUsedMB: 42,
+                kvCacheHitRate: nil,
+                kvPressurePercent: 34,
+                decodeTokPerSec: 0,
+                prefillTokPerSec: 0,
+                thermal: .nominal,
+                decodeHistory: [24, 28, 35, 31, 38, 40, 39, 44],
+                prefillHistory: [420, 460, 440, 500, 480, 510, 495]
+            ),
+            footnote: "paired · runs small draft model"
+        )
+
+        let nodeD = SwarmNode(
+            id: "fixture-node-d",
+            displayName: "Node-D",
+            chipName: "Apple Silicon · 16 GB",
+            memoryTotalGB: 16,
+            hostAddress: "node-d.local",
+            port: 51423,
+            linkType: .ethernet,
+            linkRTTMs: 0.8,
+            linkGoodputGbps: 9.4,
+            computeRole: .standby,
+            resilience: ResilienceFlags(owner: false, doctor: false, witness: false),
+            lifecycleState: .standby,
+            tlsFingerprint: "fedcba9876543210fedcba9876543210",
+            isLocal: false,
+            telemetry: NodeTelemetrySnapshot(
+                gpuUtilizationPercent: 3,
+                memoryUsedGB: 5.1,
+                memoryTotalGB: 16,
+                swapUsedMB: 0,
+                kvCacheHitRate: nil,
+                kvPressurePercent: 0,
+                decodeTokPerSec: 0,
+                prefillTokPerSec: 0,
+                thermal: .nominal,
+                decodeHistory: [2, 3, 2, 4, 3, 3, 3],
+                prefillHistory: [10, 12, 10, 11, 10, 10]
+            ),
+            footnote: "paired · ready to join"
+        )
+
+        let plan = SwarmPlan(
+            modelID: "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+            estimatedModelGB: 0.25,
+            distributionMode: .pipeline,
+            nodes: [nodeA, nodeB, nodeC, nodeD],
+            revision: 4
+        )
+
+        let comp = CompositorMetrics(
+            prefixCacheHitRate: 0.86,
+            speculativeAcceptRate: 0.71,
+            speedupVsSingleMac: 1.9,
+            draftDepth: 3,
+            parityStatus: .pass
+        )
+
+        let feed: [SwarmFeedEntry] = [
+            SwarmFeedEntry(kind: .heartbeat, roleTag: "OWNER", message: "Lease epoch 4 attested · Node-A coordinating 2 pipeline shards", isAlert: false),
+            SwarmFeedEntry(kind: .heartbeat, roleTag: "DOCTOR", message: "All 4 nodes Nominal · peak swap 128 MB (< 2 GB cap) · TLS pins valid", isAlert: false),
+            SwarmFeedEntry(kind: .heartbeat, roleTag: "WITNESS", message: "Quorum ring healthy (Node-A ↔ Node-B ↔ Node-C) · Node-D warm standby", isAlert: false),
+            SwarmFeedEntry(kind: .parity, roleTag: "DOCTOR", message: "Parity Gate PASS · bit-exact match vs single-Mac reference (1.9× speedup)", isAlert: false),
+            SwarmFeedEntry(kind: .link, roleTag: "DOCTOR", message: "Thunderbolt Bridge 0.3 ms / 18 Gb/s · Wi-Fi draft link 3.1 ms / 940 Mb/s", isAlert: false)
+        ]
+
+        return (plan, comp, feed)
+    }
+}

@@ -1,0 +1,447 @@
+import SwiftUI
+import HiveDeckCore
+
+public struct HiveDeckRootView: View {
+    @Bindable var vm: SwarmViewModel
+
+    public init(vm: SwarmViewModel) {
+        self.vm = vm
+    }
+
+    public var body: some View {
+        let p = vm.palette
+        VStack(spacing: 0) {
+            headerBar(p: p)
+            Divider().overlay(p.border)
+            statusStrip(p: p)
+            Divider().overlay(p.border)
+
+            if let banner = vm.statusBanner {
+                HStack(spacing: 10) {
+                    Text(banner)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    Spacer()
+                    if !vm.undoStack.isEmpty {
+                        Button("Undo") { vm.undoLastChange() }
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundStyle(p.amber)
+                            .buttonStyle(.plain)
+                    }
+                    Button("Dismiss") { vm.statusBanner = nil }
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(p.surface)
+                Divider().overlay(p.border)
+            }
+
+            HStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch vm.selectedTab {
+                        case .fleet, .roles:
+                            fleetDashboard(p: p)
+                        case .chat:
+                            HiveDeckChatView(vm: vm, presentationMode: .tab)
+                                .frame(minHeight: 620)
+                        case .telemetry:
+                            telemetryFullView(p: p)
+                        case .models:
+                            ModelsInferenceTabView(vm: vm)
+                        case .resilience:
+                            ResilienceTabView(vm: vm)
+                        case .settings:
+                            SettingsTabView(vm: vm)
+                        }
+                    }
+                    .padding(16)
+                }
+
+                if vm.isChatDrawerOpen && (vm.selectedTab == .fleet || vm.selectedTab == .roles) {
+                    Divider().overlay(p.border)
+                    HiveDeckChatView(
+                        vm: vm,
+                        presentationMode: .drawer,
+                        onCloseDrawer: { vm.isChatDrawerOpen = false }
+                    )
+                    .frame(width: 390)
+                    .padding(12)
+                    .background(p.surface)
+                    .transition(.move(edge: .trailing))
+                }
+            }
+        }
+        .background(p.bg)
+        .foregroundStyle(p.textPrimary)
+        .sheet(isPresented: $vm.showPairingSheet) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Pair a Mac (6-Digit TLS-Pinned Code)")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(p.textPrimary)
+                    Spacer()
+                    Button("Close") { vm.showPairingSheet = false }
+                        .buttonStyle(.bordered)
+                }
+                PairingCardPanel(vm: vm)
+            }
+            .padding(18)
+            .frame(minWidth: 560, minHeight: 420)
+            .background(p.bg)
+        }
+        .alert(item: $vm.pendingPreview) { preview in
+            Alert(
+                title: Text("\(preview.kind.rawValue) \(preview.nodeName)?"),
+                message: Text(preview.summary + (preview.warnings.isEmpty ? "" : "\n\n" + preview.warnings.map(\.message).joined(separator: "\n"))),
+                primaryButton: .default(Text("Confirm [y]")) {
+                    vm.confirmPendingPreview()
+                },
+                secondaryButton: .cancel(Text("Cancel [n]")) {
+                    vm.cancelPendingPreview()
+                }
+            )
+        }
+    }
+
+    private func headerBar(p: HiveDeckPalette) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Circle().fill(p.green).frame(width: 6, height: 6)
+                    Text("HIVEDECK · LIVE")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .tracking(1.0)
+                        .foregroundStyle(p.green)
+                }
+                Text("HiveDeck")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(p.textPrimary)
+                Text("MLX swarm control · native SwiftUI · standalone")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(p.textMuted)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            // 6 Navigation Tabs (PAIRING folded into SETTINGS)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(HiveDeckTab.allCases) { tab in
+                        let active = vm.selectedTab == tab
+                        Button {
+                            vm.selectedTab = tab
+                        } label: {
+                            VStack(spacing: 3) {
+                                Text(tab.rawValue)
+                                    .font(.system(size: 10.5, weight: active ? .bold : .medium, design: .monospaced))
+                                    .foregroundStyle(active ? p.textPrimary : p.textSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Rectangle()
+                                    .fill(active ? p.blue : Color.clear)
+                                    .frame(height: 2)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("SWARM · \(vm.plan.visibleNodes.count) MAC\(vm.plan.visibleNodes.count == 1 ? "" : "S")")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(p.textSecondary)
+                    Text("\(vm.plan.activeNodes.count) active · \(vm.plan.standbyNodes.count) standby")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                }
+
+                // HUDdy / SLATE pill toggle
+                HStack(spacing: 2) {
+                    ForEach(HiveDeckThemeMode.allCases) { mode in
+                        let selected = vm.themeMode == mode
+                        Button(mode.rawValue) { vm.themeMode = mode }
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(selected ? .white : p.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(selected ? p.blue : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(p.surface)
+    }
+
+    private func statusStrip(p: HiveDeckPalette) -> some View {
+        let stateColor: Color = {
+            switch vm.plan.swarmState {
+            case .serving: return p.green
+            case .draining: return p.amber
+            case .degraded: return p.red
+            case .idle: return p.textMuted
+            }
+        }()
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                // Swarm State Pill
+                HStack(spacing: 5) {
+                    Text("SWARM")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                    Circle().fill(stateColor).frame(width: 6, height: 6)
+                    Text(vm.plan.swarmState.rawValue)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(stateColor)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(stateColor.opacity(0.45), lineWidth: 1))
+
+                // Model Pill
+                HStack(spacing: 5) {
+                    Text("MODEL")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                    Text(vm.plan.modelID.split(separator: "/").last.map(String.init) ?? vm.plan.modelID)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(p.textPrimary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+
+                // MLX Distributed Pill
+                HStack(spacing: 5) {
+                    Text("MLX DISTRIBUTED")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                    Text("\(vm.plan.distributionMode.rawValue) · \(vm.plan.shardCount) shard\(vm.plan.shardCount == 1 ? "" : "s")")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(p.textPrimary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+
+                // Links Pill
+                HStack(spacing: 5) {
+                    Text("LINKS")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                    ForEach(vm.availableLinks, id: \.self) { link in
+                        LinkBadgeView(linkType: link, palette: p)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+
+                Spacer(minLength: 10)
+
+                // Swarm Decode + Avg GPU + Mini bar strip
+                HStack(spacing: 12) {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text("SWARM DECODE")
+                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.textMuted)
+                        Text(String(format: "%.1f tok/s", vm.plan.totalDecodeTokPerSec))
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(p.textPrimary)
+                    }
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text("AVG GPU")
+                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.textMuted)
+                        Text(String(format: "%.0f%%", vm.plan.averageGPUPercent))
+                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(p.textPrimary)
+                    }
+                    HStack(alignment: .bottom, spacing: 2) {
+                        let bars = [0.35, 0.55, 0.45, 0.72, 0.62, 0.80, 0.68, 0.52]
+                        ForEach(bars.indices, id: \.self) { idx in
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(idx < 6 ? p.blue : p.borderStrong)
+                                .frame(width: 4, height: CGFloat(6 + bars[idx] * 14))
+                        }
+                    }
+                }
+
+                // Collapsible Chat Drawer toggle on Fleet view
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        vm.toggleChatDrawer()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: vm.isChatDrawerOpen ? "sidebar.right" : "bubble.left.and.bubble.right")
+                            .font(.system(size: 10.5))
+                        Text(vm.isChatDrawerOpen ? "Hide Chat" : "Chat Drawer")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(vm.isChatDrawerOpen ? .white : p.textPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(vm.isChatDrawerOpen ? p.teal.opacity(0.85) : p.card, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(vm.isChatDrawerOpen ? p.teal : p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                // + Pair Mac CTA button (opens 6-digit pairing sheet on demand)
+                Button {
+                    vm.showPairingSheet = true
+                } label: {
+                    Text("+ Pair Mac (6-Digit Code)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(p.blue, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(p.bg)
+    }
+
+    private func fleetDashboard(p: HiveDeckPalette) -> some View {
+        let visible = vm.plan.visibleNodes
+        return VStack(alignment: .leading, spacing: 14) {
+            // Section 1: Swarm Macs Two-Layer Role Assignment
+            MonoSectionHeader(
+                "SWARM MACS · TWO-LAYER ROLE ASSIGNMENT",
+                subtitle: "Discovered over Bonjour · any Apple Silicon Mac · role changes apply on next request",
+                palette: p
+            )
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 420), spacing: 12)], spacing: 12) {
+                ForEach(visible) { node in
+                    FleetNodeCardView(
+                        node: node,
+                        palette: p,
+                        onSelectComputeRole: { role in vm.requestComputeRoleChange(nodeID: node.id, role: role) },
+                        onToggleResilience: { res in vm.requestToggleResilience(nodeID: node.id, role: res) },
+                        onJoin: { vm.requestJoin(nodeID: node.id) },
+                        onDrain: { vm.requestDrain(nodeID: node.id) },
+                        onRemove: { vm.requestRemove(nodeID: node.id) }
+                    )
+                }
+            }
+
+            // Section 2: Live GPU HUDs (Left ~72%) + MLX Compositor (Right ~28%)
+            HStack(alignment: .center, spacing: 8) {
+                Text("LIVE GPU HUDS & REAL-TIME TELEMETRY")
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .tracking(1.1)
+                    .foregroundStyle(p.textSecondary)
+                Spacer()
+                Text("USERLAND METAL/IOKIT · ZERO ADMIN PROMPTS")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(p.green)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(p.green.opacity(0.12), in: Capsule())
+                    .overlay(Capsule().stroke(p.green.opacity(0.5), lineWidth: 1))
+                Spacer()
+                Text("1 Hz · last 60 s")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(p.textMuted)
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 205, maximum: 340), spacing: 10)], spacing: 10) {
+                        ForEach(visible) { node in
+                            MiniTelemetryHUDCard(node: node, palette: p)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    CompositorMetricsCard(
+                        metrics: vm.compositor,
+                        palette: p,
+                        onRunParity: { vm.runParityGate() },
+                        isBusy: vm.isRunningInference
+                    )
+                    .frame(width: 280)
+                }
+
+                // Compact small-window vertical stack fallback (zero clipping!)
+                VStack(alignment: .leading, spacing: 12) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), spacing: 10)], spacing: 10) {
+                        ForEach(visible) { node in
+                            MiniTelemetryHUDCard(node: node, palette: p)
+                        }
+                    }
+                    CompositorMetricsCard(
+                        metrics: vm.compositor,
+                        palette: p,
+                        onRunParity: { vm.runParityGate() },
+                        isBusy: vm.isRunningInference
+                    )
+                }
+            }
+
+            // Section 3: Swarm Topology (Left ~70%) + Live Self-Heal & Event Feed (Right ~30%)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    TopologyCanvasCard(nodes: visible, palette: p)
+                        .frame(maxWidth: .infinity)
+
+                    LiveSelfHealFeedCard(
+                        entries: vm.eventFeed,
+                        quorum: vm.quorumStatus,
+                        palette: p,
+                        onRunDoctor: { vm.runDoctorAudit() },
+                        onSimulateSelfHeal: { vm.triggerSelfHealSimulation() }
+                    )
+                    .frame(width: 340)
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    TopologyCanvasCard(nodes: visible, palette: p)
+                    LiveSelfHealFeedCard(
+                        entries: vm.eventFeed,
+                        quorum: vm.quorumStatus,
+                        palette: p,
+                        onRunDoctor: { vm.runDoctorAudit() },
+                        onSimulateSelfHeal: { vm.triggerSelfHealSimulation() }
+                    )
+                }
+            }
+        }
+    }
+
+    private func telemetryFullView(p: HiveDeckPalette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            MonoSectionHeader("PURE-USERLAND METAL / IOKIT / MACH TELEMETRY", subtitle: "Zero sudo · zero powermetrics · 1 Hz signed /swarm/status", palette: p)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 240, maximum: 380), spacing: 12)], spacing: 12) {
+                ForEach(vm.plan.visibleNodes) { node in
+                    MiniTelemetryHUDCard(node: node, palette: p)
+                }
+            }
+        }
+    }
+}

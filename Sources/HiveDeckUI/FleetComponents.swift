@@ -1,0 +1,722 @@
+import SwiftUI
+import HiveDeckCore
+import HiveDeckMLX
+import HiveDeckResilience
+
+public struct MonoSectionHeader: View {
+    let title: String
+    let subtitle: String?
+    let palette: HiveDeckPalette
+
+    public init(_ title: String, subtitle: String? = nil, palette: HiveDeckPalette) {
+        self.title = title
+        self.subtitle = subtitle
+        self.palette = palette
+    }
+
+    public var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title.uppercased())
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .tracking(1.1)
+                .foregroundStyle(palette.textSecondary)
+            Spacer(minLength: 8)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+public struct LinkBadgeView: View {
+    let linkType: LinkType
+    let palette: HiveDeckPalette
+    let compact: Bool
+
+    public init(linkType: LinkType, palette: HiveDeckPalette, compact: Bool = false) {
+        self.linkType = linkType
+        self.palette = palette
+        self.compact = compact
+    }
+
+    private var tint: Color {
+        switch linkType {
+        case .thunderbolt: return palette.blue
+        case .ethernet: return palette.amber
+        case .wifi: return palette.purple
+        case .loopback: return palette.teal
+        case .unknown: return palette.textMuted
+        }
+    }
+
+    public var body: some View {
+        Text(compact ? linkType.shortBadge : linkType.rawValue)
+            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(tint.opacity(0.45), lineWidth: 1))
+    }
+}
+
+public struct MetricBarRow: View {
+    let label: String
+    let fraction: Double
+    let valueText: String
+    let tint: Color
+    let palette: HiveDeckPalette
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(palette.textMuted)
+                .frame(width: 34, alignment: .leading)
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(palette.border.opacity(0.55))
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(tint)
+                        .frame(width: max(2, geo.size.width * min(max(fraction, 0), 1)))
+                }
+            }
+            .frame(height: 6)
+
+            Text(valueText)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(palette.textPrimary)
+                .frame(minWidth: 44, alignment: .trailing)
+        }
+    }
+}
+
+public struct SparklineView: View {
+    let values: [Double]
+    let tint: Color
+    let palette: HiveDeckPalette
+
+    public var body: some View {
+        Canvas { ctx, size in
+            let pts = values.isEmpty ? [0.0, 0.0] : (values.count == 1 ? [values[0], values[0]] : values)
+            let maxVal = max(pts.max() ?? 1.0, 1.0)
+            let stepX = size.width / CGFloat(max(pts.count - 1, 1))
+
+            var line = Path()
+            var fill = Path()
+            for (idx, v) in pts.enumerated() {
+                let x = CGFloat(idx) * stepX
+                let norm = CGFloat(min(max(v / maxVal, 0), 1))
+                let y = size.height - (norm * (size.height - 4)) - 2
+                if idx == 0 {
+                    line.move(to: CGPoint(x: x, y: y))
+                    fill.move(to: CGPoint(x: x, y: size.height))
+                    fill.addLine(to: CGPoint(x: x, y: y))
+                } else {
+                    line.addLine(to: CGPoint(x: x, y: y))
+                    fill.addLine(to: CGPoint(x: x, y: y))
+                }
+            }
+            fill.addLine(to: CGPoint(x: size.width, y: size.height))
+            fill.closeSubpath()
+
+            ctx.fill(fill, with: .linearGradient(
+                Gradient(colors: [tint.opacity(0.28), tint.opacity(0.02)]),
+                startPoint: CGPoint(x: 0, y: 0),
+                endPoint: CGPoint(x: 0, y: size.height)
+            ))
+            ctx.stroke(line, with: .color(tint), lineWidth: 1.5)
+        }
+        .frame(height: 26)
+        .background(palette.surface.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+public struct FleetNodeCardView: View {
+    let node: SwarmNode
+    let palette: HiveDeckPalette
+    let onSelectComputeRole: (ComputeRole) -> Void
+    let onToggleResilience: (ResilienceRole) -> Void
+    let onJoin: () -> Void
+    let onDrain: () -> Void
+    let onRemove: () -> Void
+
+    private var borderTint: Color {
+        switch node.computeRole {
+        case .coordinator: return palette.blue.opacity(0.65)
+        case .shardedWorker: return palette.purple.opacity(0.45)
+        case .draftSpeculator: return palette.teal.opacity(0.45)
+        case .standby: return palette.border
+        }
+    }
+
+    private var statusTint: Color {
+        switch node.statusBadgeLabel {
+        case "SERVING": return palette.green
+        case "DRAFTING": return palette.teal
+        case "DRAINING": return palette.amber
+        default: return palette.textMuted
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            // Header: Monogram + Name + Chip + Status Pill
+            HStack(alignment: .top, spacing: 8) {
+                Text(node.monogram)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.blue)
+                    .frame(width: 28, height: 28)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.border, lineWidth: 1))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(node.displayName)
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Text(node.chipName)
+                        .font(.system(size: 10, weight: .regular, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Text(node.statusBadgeLabel)
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(statusTint)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(statusTint.opacity(0.14), in: Capsule())
+                    .overlay(Capsule().stroke(statusTint.opacity(0.5), lineWidth: 1))
+            }
+
+            // Link row
+            HStack(spacing: 6) {
+                Text("LINK")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                LinkBadgeView(linkType: node.linkType, palette: palette)
+                Spacer(minLength: 4)
+                Text(node.formattedLinkMetrics)
+                    .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+            }
+
+            // Layer 1: MLX Compute Role segmented control
+            VStack(alignment: .leading, spacing: 4) {
+                Text("LAYER 1 · MLX COMPUTE ROLE")
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                HStack(spacing: 3) {
+                    ForEach(ComputeRole.allCases) { role in
+                        let selected = node.computeRole == role
+                        let roleColor: Color = {
+                            switch role {
+                            case .coordinator: return palette.blue
+                            case .shardedWorker: return palette.purple
+                            case .draftSpeculator: return palette.teal
+                            case .standby: return palette.borderStrong
+                            }
+                        }()
+                        Button {
+                            onSelectComputeRole(role)
+                        } label: {
+                            Text(role.rawValue)
+                                .font(.system(size: 9.5, weight: selected ? .bold : .medium))
+                                .foregroundStyle(selected ? Color.white : palette.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .padding(.horizontal, 3)
+                                .background(selected ? roleColor : palette.surface, in: RoundedRectangle(cornerRadius: 4))
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? roleColor : palette.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // Layer 2: Resilience Roles checkboxes
+            VStack(alignment: .leading, spacing: 4) {
+                Text("LAYER 2 · RESILIENCE ROLES")
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                HStack(spacing: 5) {
+                    ForEach(ResilienceRole.allCases) { role in
+                        let enabled = node.resilience.isEnabled(role)
+                        Button {
+                            onToggleResilience(role)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: enabled ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(enabled ? palette.green : palette.textMuted)
+                                Text(role.rawValue)
+                                    .font(.system(size: 10, weight: enabled ? .semibold : .regular))
+                                    .foregroundStyle(enabled ? palette.textPrimary : palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 5)
+                            .background(enabled ? palette.green.opacity(0.14) : palette.surface, in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(enabled ? palette.green.opacity(0.6) : palette.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            // GPU & MEM bars
+            VStack(spacing: 5) {
+                MetricBarRow(
+                    label: "GPU",
+                    fraction: node.telemetry.gpuUtilizationPercent / 100.0,
+                    valueText: String(format: "%.0f%%", node.telemetry.gpuUtilizationPercent),
+                    tint: palette.blue,
+                    palette: palette
+                )
+                MetricBarRow(
+                    label: "MEM",
+                    fraction: node.telemetry.memoryFraction,
+                    valueText: String(format: "%.1f / %.0f GB", node.telemetry.memoryUsedGB, node.memoryTotalGB),
+                    tint: palette.cyan,
+                    palette: palette
+                )
+            }
+
+            // Decode + Thermal + Footnote
+            HStack {
+                Text("DECODE")
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                Text(node.telemetry.decodeTokPerSec > 0 ? String(format: "%.1f tok/s", node.telemetry.decodeTokPerSec) : "—")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                Text("THERMAL")
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                Text(node.telemetry.thermal.rawValue)
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(node.telemetry.thermal == .nominal ? palette.green : palette.amber)
+            }
+
+            if !node.footnote.isEmpty {
+                Text(node.footnote)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                    .lineLimit(1)
+            }
+
+            // Action Buttons: Join / Drain + Remove
+            HStack(spacing: 6) {
+                if node.lifecycleState == .standby || node.lifecycleState == .paired || node.computeRole == .standby {
+                    Button(action: onJoin) {
+                        Text("Join")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(palette.blue, in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button(action: onDrain) {
+                        Text("Drain")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 5))
+                            .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button(action: onRemove) {
+                    Text("Remove")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.red.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(node.isLocal)
+                .opacity(node.isLocal ? 0.45 : 1.0)
+            }
+        }
+        .padding(12)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(borderTint, lineWidth: 1.2))
+    }
+}
+
+public struct MiniTelemetryHUDCard: View {
+    let node: SwarmNode
+    let palette: HiveDeckPalette
+
+    private var roleTint: Color {
+        switch node.computeRole {
+        case .coordinator: return palette.blue
+        case .shardedWorker: return palette.purple
+        case .draftSpeculator: return palette.teal
+        case .standby: return palette.textMuted
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(node.monogram)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.blue)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 4))
+                Text(node.displayName)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(node.computeRole.rawValue)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(roleTint)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(roleTint.opacity(0.14), in: Capsule())
+            }
+
+            MetricBarRow(
+                label: "GPU",
+                fraction: node.telemetry.gpuUtilizationPercent / 100.0,
+                valueText: String(format: "%.0f%%", node.telemetry.gpuUtilizationPercent),
+                tint: palette.blue,
+                palette: palette
+            )
+            MetricBarRow(
+                label: "MEM",
+                fraction: node.telemetry.memoryFraction,
+                valueText: String(format: "%.0f%%", node.telemetry.memoryFraction * 100.0),
+                tint: palette.cyan,
+                palette: palette
+            )
+            MetricBarRow(
+                label: "KV HIT",
+                fraction: node.telemetry.kvCacheHitRate ?? 0,
+                valueText: node.telemetry.kvCacheHitRate.map { String(format: "%.0f%%", $0 * 100.0) } ?? "—",
+                tint: palette.purple,
+                palette: palette
+            )
+
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("DECODE tok/s")
+                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                    SparklineView(values: node.telemetry.decodeHistory, tint: palette.blue, palette: palette)
+                    Text(node.telemetry.decodeTokPerSec > 0 ? String(format: "%.1f", node.telemetry.decodeTokPerSec) : "—")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textPrimary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PREFILL tok/s")
+                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                    SparklineView(values: node.telemetry.prefillHistory, tint: palette.teal, palette: palette)
+                    Text(node.telemetry.prefillTokPerSec > 0 ? String(format: "%.0f", node.telemetry.prefillTokPerSec) : "—")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textPrimary)
+                }
+            }
+
+            HStack {
+                Text("THERMAL")
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                Text(node.telemetry.thermal.rawValue)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(node.telemetry.thermal == .nominal ? palette.green : palette.amber)
+                Spacer()
+                LinkBadgeView(linkType: node.linkType, palette: palette, compact: true)
+            }
+        }
+        .padding(10)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
+    }
+}
+
+public struct CompositorMetricsCard: View {
+    let metrics: CompositorMetrics
+    let palette: HiveDeckPalette
+    let onRunParity: () -> Void
+    let isBusy: Bool
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("MLX COMPOSITOR · NEURALSPLICE-INSPIRED")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundStyle(palette.textSecondary)
+
+            compositorRow(
+                title: "Prefix cache hit",
+                subtitle: "reused prompt tokens",
+                value: String(format: "%.0f%%", metrics.prefixCacheHitRate * 100.0),
+                tint: palette.textPrimary
+            )
+            Divider().overlay(palette.border)
+            compositorRow(
+                title: "Speculative accept rate",
+                subtitle: "draft token acceptance",
+                value: String(format: "%.0f%%", metrics.speculativeAcceptRate * 100.0),
+                tint: palette.textPrimary
+            )
+            Divider().overlay(palette.border)
+            compositorRow(
+                title: "Speedup vs single-Mac",
+                subtitle: "coordinator alone = 1.0×",
+                value: String(format: "%.1f×", metrics.speedupVsSingleMac),
+                tint: palette.green
+            )
+            Divider().overlay(palette.border)
+            compositorRow(
+                title: "Draft depth",
+                subtitle: "adaptive, 0–4 · exact rollback",
+                value: "\(metrics.draftDepth)",
+                tint: palette.textPrimary
+            )
+            Divider().overlay(palette.border)
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Parity gate")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Text("vs single-Mac reference")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                }
+                Spacer()
+                Button(action: onRunParity) {
+                    Text(isBusy ? "…" : metrics.parityStatus.rawValue)
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(
+                            metrics.parityStatus == .pass ? palette.green :
+                            (metrics.parityStatus == .fail ? palette.red : palette.amber)
+                        )
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+            }
+        }
+        .padding(12)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+    }
+
+    private func compositorRow(title: String, subtitle: String, value: String, tint: Color) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                Text(subtitle)
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+            }
+            Spacer()
+            Text(value)
+                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                .foregroundStyle(tint)
+        }
+    }
+}
+
+public struct TopologyCanvasCard: View {
+    let nodes: [SwarmNode]
+    let palette: HiveDeckPalette
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("SWARM TOPOLOGY · LIVE DATAFLOW & RESILIENCE")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                Text("Owner ↔ Doctor ↔ Witness self-heal ring")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(palette.green)
+            }
+
+            if nodes.isEmpty {
+                Text("No active nodes in topology.")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(palette.textMuted)
+                    .frame(maxWidth: .infinity, minHeight: 96)
+            } else {
+                VStack(spacing: 10) {
+                    Canvas { ctx, size in
+                        let count = max(nodes.count, 1)
+                        let padX: CGFloat = 54
+                        let usableW = max(size.width - padX * 2, 10)
+                        let step = count > 1 ? usableW / CGFloat(count - 1) : 0
+                        let yLine: CGFloat = size.height * 0.62
+
+                        // Self-heal ring green dashed arc
+                        if count >= 2 {
+                            var arc = Path()
+                            let startX = padX
+                            let endX = padX + step * CGFloat(min(count - 1, 2))
+                            arc.move(to: CGPoint(x: startX, y: yLine - 6))
+                            arc.addQuadCurve(
+                                to: CGPoint(x: endX, y: yLine - 6),
+                                control: CGPoint(x: (startX + endX) / 2, y: 6)
+                            )
+                            ctx.stroke(arc, with: .color(palette.green.opacity(0.65)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+                        }
+
+                        // Dataflow links between consecutive nodes
+                        for i in 0..<(count - 1) {
+                            let x1 = padX + step * CGFloat(i)
+                            let x2 = padX + step * CGFloat(i + 1)
+                            var seg = Path()
+                            seg.move(to: CGPoint(x: x1, y: yLine))
+                            seg.addLine(to: CGPoint(x: x2, y: yLine))
+                            let targetNode = nodes[i + 1]
+                            let linkColor: Color = {
+                                switch targetNode.linkType {
+                                case .thunderbolt: return palette.blue
+                                case .wifi: return palette.purple
+                                case .ethernet: return palette.amber
+                                default: return palette.teal
+                                }
+                            }()
+                            let isIdle = targetNode.computeRole == .standby
+                            ctx.stroke(
+                                seg,
+                                with: .color(linkColor),
+                                style: StrokeStyle(lineWidth: isIdle ? 1.5 : 2.5, dash: isIdle ? [5, 4] : [])
+                            )
+                        }
+
+                        // Node dots
+                        for (i, n) in nodes.enumerated() {
+                            let cx = count > 1 ? padX + step * CGFloat(i) : size.width / 2
+                            let dotColor: Color = {
+                                switch n.computeRole {
+                                case .coordinator: return palette.blue
+                                case .shardedWorker: return palette.purple
+                                case .draftSpeculator: return palette.teal
+                                case .standby: return palette.amber
+                                }
+                            }()
+                            let rect = CGRect(x: cx - 5, y: yLine - 5, width: 10, height: 10)
+                            ctx.fill(Path(ellipseIn: rect), with: .color(dotColor))
+                        }
+                    }
+                    .frame(height: 54)
+
+                    HStack(alignment: .top, spacing: 6) {
+                        ForEach(nodes) { node in
+                            VStack(spacing: 2) {
+                                Text(node.displayName)
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                let resStr = node.resilience.activeRoles.map(\.rawValue).joined(separator: " · ")
+                                Text(resStr.isEmpty ? node.computeRole.rawValue : "\(node.computeRole.rawValue) · \(resStr)")
+                                    .font(.system(size: 8.5, design: .monospaced))
+                                    .foregroundStyle(palette.textMuted)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+    }
+}
+
+public struct LiveSelfHealFeedCard: View {
+    let entries: [SwarmFeedEntry]
+    let quorum: QuorumStatus
+    let palette: HiveDeckPalette
+    let onRunDoctor: () -> Void
+    let onSimulateSelfHeal: () -> Void
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(quorum.hasQuorum ? palette.green : palette.amber)
+                    .frame(width: 7, height: 7)
+                Text("LIVE SELF-HEAL & EVENT FEED")
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("Doctor", action: onRunDoctor)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.blue)
+                    .buttonStyle(.plain)
+                Button("Test Heal", action: onSimulateSelfHeal)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(palette.amber)
+                    .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(entries.prefix(4)) { entry in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(entry.roleTag)
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(tagColor(for: entry))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(tagColor(for: entry).opacity(0.14), in: RoundedRectangle(cornerRadius: 3))
+                        Text(entry.message)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(entry.isAlert ? palette.amber : palette.textSecondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.border, lineWidth: 1))
+    }
+
+    private func tagColor(for entry: SwarmFeedEntry) -> Color {
+        if entry.isAlert { return palette.amber }
+        switch entry.roleTag {
+        case "OWNER": return palette.blue
+        case "DOCTOR": return palette.green
+        case "WITNESS": return palette.purple
+        default: return palette.teal
+        }
+    }
+}
