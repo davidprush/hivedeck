@@ -230,17 +230,18 @@ public struct FleetNodeCardView: View {
                             onSelectComputeRole(role)
                         } label: {
                             Text(role.rawValue)
-                                .font(.system(size: 9.5, weight: selected ? .bold : .medium))
+                                .font(.system(size: 9.0, weight: selected ? .bold : .medium))
                                 .foregroundStyle(selected ? Color.white : palette.textSecondary)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                                .frame(maxWidth: .infinity)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(maxWidth: role == .shardedWorker ? nil : .infinity)
                                 .padding(.vertical, 5)
-                                .padding(.horizontal, 3)
+                                .padding(.horizontal, role == .shardedWorker ? 6 : 4)
                                 .background(selected ? roleColor : palette.surface, in: RoundedRectangle(cornerRadius: 4))
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? roleColor : palette.border, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                        .layoutPriority(role == .shardedWorker ? 2 : 1)
                     }
                 }
             }

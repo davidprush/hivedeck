@@ -62,14 +62,14 @@ public struct HiveDeckRootView: View {
                     .padding(16)
                 }
 
-                if vm.isChatDrawerOpen && (vm.selectedTab == .fleet || vm.selectedTab == .roles) {
+                if vm.isChatDrawerOpen && vm.selectedTab != .chat {
                     Divider().overlay(p.border)
                     HiveDeckChatView(
                         vm: vm,
                         presentationMode: .drawer,
                         onCloseDrawer: { vm.isChatDrawerOpen = false }
                     )
-                    .frame(width: 390)
+                    .frame(minWidth: 300, idealWidth: 360, maxWidth: 390)
                     .padding(12)
                     .background(p.surface)
                     .transition(.move(edge: .trailing))
@@ -108,84 +108,156 @@ public struct HiveDeckRootView: View {
         }
     }
 
-    private func headerBar(p: HiveDeckPalette) -> some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Circle().fill(p.green).frame(width: 6, height: 6)
-                    Text("HIVEDECK · LIVE")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .tracking(1.0)
-                        .foregroundStyle(p.green)
-                }
-                Text("HiveDeck")
-                    .font(.system(size: 19, weight: .bold))
-                    .foregroundStyle(p.textPrimary)
-                Text("MLX swarm control · native SwiftUI · standalone")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(p.textMuted)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-
-            // 6 Navigation Tabs (PAIRING folded into SETTINGS)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(HiveDeckTab.allCases) { tab in
-                        let active = vm.selectedTab == tab
-                        Button {
-                            vm.selectedTab = tab
-                        } label: {
-                            VStack(spacing: 3) {
-                                Text(tab.rawValue)
-                                    .font(.system(size: 10.5, weight: active ? .bold : .medium, design: .monospaced))
-                                    .foregroundStyle(active ? p.textPrimary : p.textSecondary)
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                Rectangle()
-                                    .fill(active ? p.blue : Color.clear)
-                                    .frame(height: 2)
-                            }
-                        }
-                        .buttonStyle(.plain)
+    private func navTabsRow(p: HiveDeckPalette, compact: Bool) -> some View {
+        HStack(spacing: compact ? 10 : 14) {
+            ForEach(HiveDeckTab.allCases) { tab in
+                let active = vm.selectedTab == tab
+                Button {
+                    vm.selectedTab = tab
+                } label: {
+                    VStack(spacing: 3) {
+                        Text(tab.rawValue)
+                            .font(.system(size: compact ? 9.5 : 10.5, weight: active ? .bold : .medium, design: .monospaced))
+                            .foregroundStyle(active ? p.textPrimary : p.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Rectangle()
+                            .fill(active ? p.blue : Color.clear)
+                            .frame(height: 2)
                     }
                 }
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 12) {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text("SWARM · \(vm.plan.visibleNodes.count) MAC\(vm.plan.visibleNodes.count == 1 ? "" : "S")")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(p.textSecondary)
-                    Text("\(vm.plan.activeNodes.count) active · \(vm.plan.standbyNodes.count) standby")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(p.textMuted)
-                }
-
-                // HUDdy / SLATE pill toggle
-                HStack(spacing: 2) {
-                    ForEach(HiveDeckThemeMode.allCases) { mode in
-                        let selected = vm.themeMode == mode
-                        Button(mode.rawValue) { vm.themeMode = mode }
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(selected ? .white : p.textSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(selected ? p.blue : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-                            .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+                .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+    }
+
+    private func themeTogglePill(p: HiveDeckPalette) -> some View {
+        HStack(spacing: 2) {
+            ForEach(HiveDeckThemeMode.allCases) { mode in
+                let selected = vm.themeMode == mode
+                Button(mode.rawValue) { vm.themeMode = mode }
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(selected ? .white : p.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(selected ? p.blue : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+    }
+
+    private func headerBar(p: HiveDeckPalette) -> some View {
+        ViewThatFits(in: .horizontal) {
+            // Wide single-row header (>= ~1120 px)
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 5) {
+                        Circle().fill(p.green).frame(width: 6, height: 6)
+                        Text("HIVEDECK · LIVE")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .tracking(1.0)
+                            .foregroundStyle(p.green)
+                    }
+                    Text("HiveDeck")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(p.textPrimary)
+                    Text("MLX swarm control · native SwiftUI · standalone")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Spacer(minLength: 10)
+                navTabsRow(p: p, compact: false)
+                Spacer(minLength: 10)
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("SWARM · \(vm.plan.visibleNodes.count) MAC\(vm.plan.visibleNodes.count == 1 ? "" : "S")")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(p.textSecondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("\(vm.plan.activeNodes.count) active · \(vm.plan.standbyNodes.count) standby")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(p.textMuted)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    themeTogglePill(p: p)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            // Compact two-row header for narrow windows (860x640, 780x560) — all 7 tabs 100% visible, zero clipping
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Circle().fill(p.green).frame(width: 6, height: 6)
+                        Text("HiveDeck")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(p.textPrimary)
+                        Text("HIVEDECK · LIVE")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(p.green)
+                    }
+                    Spacer()
+                    Text("\(vm.plan.visibleNodes.count) Macs · \(vm.plan.activeNodes.count) active")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.textSecondary)
+                    themeTogglePill(p: p)
+                }
+                HStack {
+                    navTabsRow(p: p, compact: true)
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
         .background(p.surface)
+    }
+
+    private func chatDrawerButton(p: HiveDeckPalette, compact: Bool) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                vm.toggleChatDrawer()
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: vm.isChatDrawerOpen ? "sidebar.right" : "bubble.left.and.bubble.right")
+                    .font(.system(size: compact ? 9.5 : 10.5))
+                Text(vm.isChatDrawerOpen ? "Hide Chat" : "Chat Drawer")
+                    .font(.system(size: compact ? 10 : 11, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .foregroundStyle(vm.isChatDrawerOpen ? .white : p.textPrimary)
+            .padding(.horizontal, compact ? 8 : 10)
+            .padding(.vertical, compact ? 5 : 6)
+            .background(vm.isChatDrawerOpen ? p.teal.opacity(0.85) : p.card, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(vm.isChatDrawerOpen ? p.teal : p.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pairMacButton(p: HiveDeckPalette, compact: Bool) -> some View {
+        Button {
+            vm.showPairingSheet = true
+        } label: {
+            Text(compact ? "+ Pair Mac" : "+ Pair Mac (6-Digit Code)")
+                .font(.system(size: compact ? 10 : 11, weight: .bold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.white)
+                .padding(.horizontal, compact ? 9 : 12)
+                .padding(.vertical, compact ? 5 : 6)
+                .background(p.blue, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
     }
 
     private func statusStrip(p: HiveDeckPalette) -> some View {
@@ -197,133 +269,144 @@ public struct HiveDeckRootView: View {
             case .idle: return p.textMuted
             }
         }()
+        let shortModel = vm.plan.modelID.split(separator: "/").last.map(String.init) ?? vm.plan.modelID
 
-        return ScrollView(.horizontal, showsIndicators: false) {
+        return ViewThatFits(in: .horizontal) {
+            // Wide single-row status strip
             HStack(spacing: 10) {
-                // Swarm State Pill
-                HStack(spacing: 5) {
-                    Text("SWARM")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.textMuted)
-                    Circle().fill(stateColor).frame(width: 6, height: 6)
-                    Text(vm.plan.swarmState.rawValue)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(stateColor)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(stateColor.opacity(0.45), lineWidth: 1))
-
-                // Model Pill
-                HStack(spacing: 5) {
-                    Text("MODEL")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.textMuted)
-                    Text(vm.plan.modelID.split(separator: "/").last.map(String.init) ?? vm.plan.modelID)
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(p.textPrimary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
-
-                // MLX Distributed Pill
-                HStack(spacing: 5) {
-                    Text("MLX DISTRIBUTED")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.textMuted)
-                    Text("\(vm.plan.distributionMode.rawValue) · \(vm.plan.shardCount) shard\(vm.plan.shardCount == 1 ? "" : "s")")
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(p.textPrimary)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
-
-                // Links Pill
-                HStack(spacing: 5) {
-                    Text("LINKS")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(p.textMuted)
-                    ForEach(vm.availableLinks, id: \.self) { link in
-                        LinkBadgeView(linkType: link, palette: p)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(p.card, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
-
-                Spacer(minLength: 10)
-
-                // Swarm Decode + Avg GPU + Mini bar strip
-                HStack(spacing: 12) {
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("SWARM DECODE")
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.textMuted)
-                        Text(String(format: "%.1f tok/s", vm.plan.totalDecodeTokPerSec))
-                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(p.textPrimary)
-                    }
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("AVG GPU")
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.textMuted)
-                        Text(String(format: "%.0f%%", vm.plan.averageGPUPercent))
-                            .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(p.textPrimary)
-                    }
-                    HStack(alignment: .bottom, spacing: 2) {
-                        let bars = [0.35, 0.55, 0.45, 0.72, 0.62, 0.80, 0.68, 0.52]
-                        ForEach(bars.indices, id: \.self) { idx in
-                            RoundedRectangle(cornerRadius: 1.5)
-                                .fill(idx < 6 ? p.blue : p.borderStrong)
-                                .frame(width: 4, height: CGFloat(6 + bars[idx] * 14))
-                        }
-                    }
-                }
-
-                // Collapsible Chat Drawer toggle on Fleet view
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        vm.toggleChatDrawer()
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: vm.isChatDrawerOpen ? "sidebar.right" : "bubble.left.and.bubble.right")
-                            .font(.system(size: 10.5))
-                        Text(vm.isChatDrawerOpen ? "Hide Chat" : "Chat Drawer")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(vm.isChatDrawerOpen ? .white : p.textPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(vm.isChatDrawerOpen ? p.teal.opacity(0.85) : p.card, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(vm.isChatDrawerOpen ? p.teal : p.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-
-                // + Pair Mac CTA button (opens 6-digit pairing sheet on demand)
-                Button {
-                    vm.showPairingSheet = true
-                } label: {
-                    Text("+ Pair Mac (6-Digit Code)")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(p.blue, in: RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
+                swarmStatePill(stateColor: stateColor, p: p)
+                modelPill(shortModel: shortModel, p: p)
+                distributedPill(p: p)
+                linksPill(p: p, compact: false)
+                Spacer(minLength: 8)
+                decodeAndGPUSummary(p: p, showBars: true)
+                chatDrawerButton(p: p, compact: false)
+                pairMacButton(p: p, compact: false)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
+
+            // Compact two-row status strip for narrow windows (860x640 & 780x560) — Chat Drawer & + Pair Mac always 100% visible!
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 7) {
+                    swarmStatePill(stateColor: stateColor, p: p)
+                    modelPill(shortModel: shortModel, p: p)
+                    distributedPill(p: p)
+                    Spacer(minLength: 4)
+                    chatDrawerButton(p: p, compact: true)
+                    pairMacButton(p: p, compact: true)
+                }
+                HStack(spacing: 8) {
+                    linksPill(p: p, compact: true)
+                    Spacer(minLength: 4)
+                    decodeAndGPUSummary(p: p, showBars: false)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
         }
         .background(p.bg)
+    }
+
+    private func swarmStatePill(stateColor: Color, p: HiveDeckPalette) -> some View {
+        HStack(spacing: 5) {
+            Text("SWARM")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(p.textMuted)
+            Circle().fill(stateColor).frame(width: 6, height: 6)
+            Text(vm.plan.swarmState.rawValue)
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(stateColor)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(stateColor.opacity(0.45), lineWidth: 1))
+    }
+
+    private func modelPill(shortModel: String, p: HiveDeckPalette) -> some View {
+        HStack(spacing: 5) {
+            Text("MODEL")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(p.textMuted)
+            Text(shortModel)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(p.textPrimary)
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+    }
+
+    private func distributedPill(p: HiveDeckPalette) -> some View {
+        HStack(spacing: 5) {
+            Text("MLX")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(p.textMuted)
+            Text("\(vm.plan.distributionMode.rawValue) · \(vm.plan.shardCount)s")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(p.textPrimary)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+    }
+
+    private func linksPill(p: HiveDeckPalette, compact: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text("LINKS")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(p.textMuted)
+            ForEach(vm.availableLinks, id: \.self) { link in
+                LinkBadgeView(linkType: link, palette: p, compact: compact)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+    }
+
+    private func decodeAndGPUSummary(p: HiveDeckPalette, showBars: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .trailing, spacing: 0) {
+                Text("SWARM DECODE")
+                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(p.textMuted)
+                Text(String(format: "%.1f tok/s", vm.plan.totalDecodeTokPerSec))
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(p.textPrimary)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            VStack(alignment: .trailing, spacing: 0) {
+                Text("AVG GPU")
+                    .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(p.textMuted)
+                Text(String(format: "%.0f%%", vm.plan.averageGPUPercent))
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(p.textPrimary)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            if showBars {
+                HStack(alignment: .bottom, spacing: 2) {
+                    let bars = [0.35, 0.55, 0.45, 0.72, 0.62, 0.80, 0.68, 0.52]
+                    ForEach(bars.indices, id: \.self) { idx in
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(idx < 6 ? p.blue : p.borderStrong)
+                            .frame(width: 4, height: CGFloat(6 + bars[idx] * 14))
+                    }
+                }
+            }
+        }
     }
 
     private func fleetDashboard(p: HiveDeckPalette) -> some View {

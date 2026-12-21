@@ -20,7 +20,7 @@ Install `HiveDeck.dmg` on any 2+ Apple Silicon Macs with zero system password pr
 - **Host**: Apple Silicon M1, 16 GB unified memory, macOS 27.2.1 (arm64-apple-macosx27.2.0)
 - **Toolchain**: Swift 6.4.2, Xcode 27.2, `hdiutil`, `codesign`, `screencapture`, `gitleaks` 8.30.1
 - **Shell**: `/bin/zsh`
-- **Package manager**: Swift Package Manager + Homebrew / `uv` for userland MLX runtime verification
+- **Package manager**: Swift Package Manager (100% standalone native mlx-swift + mlx-swift-lm, zero Python)
 - **Repo path**: `/Users/Shared/GrokProjects/hivedeck`
 
 ## 3. Hard Rules
@@ -49,3 +49,9 @@ Install `HiveDeck.dmg` on any 2+ Apple Silicon Macs with zero system password pr
   1. Dedicated `CHAT` tab in the 7-tab top nav bar: `FLEET  CHAT  ROLES  TELEMETRY  MODELS  RESILIENCE  SETTINGS` with live decode/prefill tok/s and KV-cache metrics.
   2. Collapsible slide-over Chat drawer toggle (`Chat Drawer`) on the `FLEET` view so users can prompt while watching GPU HUDs and topology react live.
   3. Pop-out native macOS window (`Window("HiveDeck Chat", id: "hivedeck-chat")` via `@Environment(\.openWindow)`) accessible from both the `CHAT` tab and the Fleet drawer.
+
+## 8. Standalone Native mlx-swift & Responsive UI Follow-Up (Dec 21, 2026)
+- **Zero Python / 100% Standalone**: Replaced the temporary userland Python bridge with Apple's native Swift `mlx-swift` (`0.33.x`) + `mlx-swift-lm` (`3.33.x`) directly in `HiveDeckMLX`, bundling `mlx.metallib` inside `HiveDeck.app` so `HiveDeck.dmg` requires zero Python, zero venv, and zero external runtime on any fresh Apple Silicon Mac.
+- **Responsive Narrow-Window UI**: Top nav bar and status strip adapt cleanly at `860×640` and `780×560` so all 7 tabs (`FLEET`, `CHAT`, `ROLES`, `TELEMETRY`, `MODELS`, `RESILIENCE`, `SETTINGS`) and both `Chat Drawer` and `+ Pair Mac` remain 100% visible and unclipped.
+- **All-Tabs Slide-Over Chat Drawer**: Clicking `Chat Drawer` opens `HiveDeckChatView` on every non-`CHAT` tab (`FLEET`, `ROLES`, `TELEMETRY`, `MODELS`, `RESILIENCE`, `SETTINGS`).
+- **Layer 1 Role Labels**: `Sharded Worker` never ellipsizes on 4-column `1440×960` Fleet cards.

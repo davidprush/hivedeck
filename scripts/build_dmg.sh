@@ -7,7 +7,7 @@ APP_DIR="$DIST_DIR/HiveDeck.app"
 DMG_STAGING="$DIST_DIR/dmg-staging"
 DMG_PATH="$DIST_DIR/HiveDeck.dmg"
 
-echo "=== Building HiveDeck release binaries (-j2 to respect swap cap) ==="
+echo "=== Building standalone native mlx-swift HiveDeck release binaries (-j 2 to respect swap cap) ==="
 cd "$ROOT_DIR"
 swift build -c release -j 2 --product HiveDeckApp
 swift build -c release -j 2 --product HiveDeckPeerCLI
@@ -19,6 +19,31 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Helpers" "$APP_DIR/Content
 cp "$BIN_DIR/HiveDeckApp" "$APP_DIR/Contents/MacOS/HiveDeck"
 cp "$BIN_DIR/HiveDeckPeerCLI" "$APP_DIR/Contents/Helpers/HiveDeckPeerCLI"
 chmod +x "$APP_DIR/Contents/MacOS/HiveDeck" "$APP_DIR/Contents/Helpers/HiveDeckPeerCLI"
+
+echo "=== Bundling native mlx-swift Metal shader library (mlx.metallib / Cmlx bundle) ==="
+METALLIB_FOUND=0
+for bundle in "$BIN_DIR"/mlx-swift_Cmlx.bundle "$BIN_DIR"/*.bundle; do
+  if [ -d "$bundle" ]; then
+    cp -R "$bundle" "$APP_DIR/Contents/Resources/"
+    cp -R "$bundle" "$APP_DIR/Contents/MacOS/"
+    cp -R "$bundle" "$APP_DIR/Contents/Helpers/"
+    echo "Bundled resource bundle: $(basename "$bundle")"
+  fi
+done
+
+METALLIB_SRC="$(find "$BIN_DIR" "$ROOT_DIR/.build" -maxdepth 6 \( -name "mlx.metallib" -o -name "default.metallib" \) -type f 2>/dev/null | head -n 1 || true)"
+if [ -n "$METALLIB_SRC" ] && [ -f "$METALLIB_SRC" ]; then
+  cp "$METALLIB_SRC" "$APP_DIR/Contents/Resources/mlx.metallib"
+  cp "$METALLIB_SRC" "$APP_DIR/Contents/MacOS/mlx.metallib"
+  cp "$METALLIB_SRC" "$APP_DIR/Contents/Helpers/mlx.metallib"
+  METALLIB_FOUND=1
+  echo "Bundled mlx.metallib from: $METALLIB_SRC ($(ls -lh "$METALLIB_SRC" | awk '{print $5}'))"
+fi
+
+if [ "$METALLIB_FOUND" -eq 0 ]; then
+  echo "ERROR: mlx.metallib / default.metallib was not found in $BIN_DIR or .build!" >&2
+  exit 1
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -42,7 +67,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
