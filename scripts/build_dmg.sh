@@ -56,6 +56,10 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <string>HiveDeck</string>
     <key>CFBundleExecutable</key>
     <string>HiveDeck</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.hivedeck.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -81,6 +85,44 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+
+echo "=== Bundling HiveDeck macOS 27 app icon (Icon Composer AppIcon + icns fallback) ==="
+ICON_SRC="$ROOT_DIR/Resources/Icons"
+ICON_COMPILE_DIR="$DIST_DIR/icon-compile"
+rm -rf "$ICON_COMPILE_DIR"
+mkdir -p "$ICON_COMPILE_DIR"
+
+if xcrun actool "$ICON_SRC/AppIcon.icon" \
+    --compile "$ICON_COMPILE_DIR" \
+    --output-format human-readable-text \
+    --output-partial-info-plist "$ICON_COMPILE_DIR/partial.plist" \
+    --app-icon AppIcon \
+    --include-all-app-icons \
+    --enable-on-demand-resources NO \
+    --development-region en \
+    --target-device mac \
+    --minimum-deployment-target 15.0 \
+    --platform macosx \
+    && [ -s "$ICON_COMPILE_DIR/Assets.car" ]; then
+  cp "$ICON_COMPILE_DIR/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
+  echo "Compiled Assets.car via actool ($(ls -lh "$APP_DIR/Contents/Resources/Assets.car" | awk '{print $5}'))"
+else
+  echo "actool compile unavailable or empty; using verified Resources/Icons/Assets.car fallback"
+  cp "$ICON_SRC/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
+fi
+
+if [ ! -s "$APP_DIR/Contents/Resources/Assets.car" ]; then
+  echo "ERROR: Assets.car is missing or empty" >&2
+  exit 1
+fi
+
+cp "$ICON_SRC/HiveDeck.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+if [ ! -s "$APP_DIR/Contents/Resources/AppIcon.icns" ]; then
+  echo "ERROR: AppIcon.icns is missing or empty" >&2
+  exit 1
+fi
+echo "Bundled AppIcon.icns ($(ls -lh "$APP_DIR/Contents/Resources/AppIcon.icns" | awk '{print $5}'))"
 
 echo "=== Ad-hoc codesigning HiveDeck.app (zero password prompts) ==="
 codesign --force --deep --sign - "$APP_DIR"
