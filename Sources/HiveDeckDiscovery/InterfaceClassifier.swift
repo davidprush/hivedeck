@@ -112,17 +112,23 @@ public enum InterfaceClassifier {
         // interfaceName is intentionally ignored: callers must not pass NWPath.availableInterfaces,
         // which lists interfaces available to the path, not the one carrying the traffic.
         _ = interfaceName
-        // Resolve .local / hostnames to the IPv4 actually used, then use the kernel route (the carrying interface).
-        if let ipv4 = cachedResolvedIPv4(remoteHost), !isLoopbackIPv4(ipv4) {
-            if let routed = cachedRouteLinkType(forRemoteHost: ipv4) {
-                return routed
-            }
-            // Only if the route is unknown and exactly one distinct link type matches the subnet.
-            if let matched = unambiguousSubnetLink(remoteIP: ipv4) {
-                return matched
-            }
+        // Resolve .local / hostnames to the IPv4 actually used, then decide route-first.
+        guard let ipv4 = cachedResolvedIPv4(remoteHost), !isLoopbackIPv4(ipv4) else { return .unknown }
+        let subnetMatches = subnetLinkMatches(remoteIP: ipv4)
+        return choosePathLink(route: cachedRouteLinkType(forRemoteHost: ipv4), subnetMatches: subnetMatches)
+    }
+
+    /// Single production decision for the path in use:
+    /// route first; otherwise an unambiguous subnet match (only when the route is unknown); otherwise unknown.
+    /// Never uses interface-list order or Thunderbolt/Ethernet/Wi-Fi preference ranking.
+    public static func choosePathLink(route: LinkType?, subnetMatches: [LinkType]) -> LinkType {
+        if let route, route != .unknown, route != .loopback {
+            return route
         }
-        // Unknown path: never label by interface preference (Thunderbolt, Ethernet, Wi-Fi ranking).
+        if route == .loopback { return .loopback }
+        if let agreed = unambiguousLink(fromSubnetMatches: subnetMatches) {
+            return agreed
+        }
         return .unknown
     }
 
@@ -415,6 +421,32 @@ public enum InterfaceClassifier {
     public static func unambiguousLink(fromSubnetMatches matches: [LinkType]) -> LinkType? {
         let distinct = Set(matches.filter { $0 != .unknown && $0 != .loopback })
         return distinct.count == 1 ? distinct.first : nil
+    }
+
+    /// All link types of local IPv4 interfaces whose subnet contains remoteIP.
+    static func subnetLinkMatches(remoteIP: String) -> [LinkType] {
+        var targetAddr = in_addr()
+        guard inet_pton(AF_INET, remoteIP, &targetAddr) == 1 else { return [] }
+        let targetVal = targetAddr.s_addr
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
+        defer { freeifaddrs(first) }
+        var matches: [LinkType] = []
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            if let namePtr = current.pointee.ifa_name,
+               let addrPtr = current.pointee.ifa_addr,
+               let maskPtr = current.pointee.ifa_netmask,
+               addrPtr.pointee.sa_family == UInt8(AF_INET) {
+                let ifAddr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                let mask = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                if mask != 0 && (targetVal & mask) == (ifAddr & mask) {
+                    matches.append(classify(interfaceName: String(cString: namePtr)))
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return matches
     }
 
     /// Link type from subnet matching only if every matching local interface has the same link type.

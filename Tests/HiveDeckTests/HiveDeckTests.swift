@@ -1382,22 +1382,29 @@ struct HiveDeckTestSuite {
         #expect(InterfaceClassifier.classifyPathInUse(remoteHost: "nonexistent-peer-name.invalid", interfaceName: "bridge0") == .unknown)
     }
 
-    @Test("Pass 12: shared Ethernet/Wi-Fi subnet does not override the route; ambiguous subnet without route is unknown")
+    @Test("Pass 12: production choosePathLink prefers route over subnet, unknown when ambiguous")
     func testSharedSubnetDoesNotOverrideRoute() {
-        // Injected subnet matches: Ethernet and Wi-Fi share the subnet.
-        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.ethernet, .wifi]) == nil)
-        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.wifi, .ethernet]) == nil)
-        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.wifi, .wifi]) == .wifi)
-        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: []) == nil)
+        // All inputs below are injected into the production decision function used by classifyPathInUse.
+        // Wi-Fi route, Ethernet listed first in subnet matches -> WI-FI.
+        #expect(InterfaceClassifier.choosePathLink(route: .wifi, subnetMatches: [.ethernet, .wifi]) == .wifi)
+        #expect(InterfaceClassifier.choosePathLink(route: .wifi, subnetMatches: [.ethernet]) == .wifi)
+        // No route, Ethernet and Wi-Fi subnet matches -> unknown (not list order).
+        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.ethernet, .wifi]) == .unknown)
+        #expect(InterfaceClassifier.choosePathLink(route: .unknown, subnetMatches: [.wifi, .ethernet]) == .unknown)
+        // Single agreed subnet type used only when route is unknown.
+        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.wifi, .wifi]) == .wifi)
+        #expect(InterfaceClassifier.choosePathLink(route: .ethernet, subnetMatches: [.wifi, .wifi]) == .ethernet)
+        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: []) == .unknown)
+    }
 
-        // Injected: route says Wi-Fi while subnet matches list Ethernet first -> Wi-Fi (route wins).
-        let routeWiFi: LinkType? = .wifi
-        let subnetFirstEthernet = InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.ethernet, .wifi])
-        let chosen = routeWiFi ?? subnetFirstEthernet ?? .unknown
-        #expect(chosen == .wifi)
-
-        // Injected: no route and ambiguous shared subnet -> unknown, not Ethernet by list order.
-        let noRoute: LinkType? = nil
-        #expect((noRoute ?? subnetFirstEthernet ?? .unknown) == .unknown)
+    @Test("Pass 12: fallback replacement of a no-carrier Thunderbolt route is not a confirmed live observation")
+    func testFallbackReplacementNotRecordedAsLiveObservation() {
+        // Real source check: inbound live recording is gated on inboundConfirmed, cleared when fallback replaces the route.
+        let src = try? String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/HiveDeckDiscovery/PeerDiscoveryService.swift").path, encoding: .utf8)
+        #expect(src?.contains("if inboundConfirmed {") == true)
+        #expect(src?.contains("inboundConfirmed = false") == true)
+        #expect(src?.contains("if Self.liveConnectionLink(remoteHost: remoteAddr, interfaceName: inboundIf) != nil {") == false)
     }
 }

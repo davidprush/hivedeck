@@ -979,7 +979,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 } else if link == .unknown {
                     link = inbound.link
                 }
-                if !linkIsLiveObservation { recordLiveObservedLink(nodeID: endpoint.nodeID, link: link) }
+                // Do not promote an inferred or fallback link to a confirmed live observation here.
             }
             if link != .loopback && link != .unknown {
                 lock.withLock { self.peerActiveLink[endpoint.nodeID] = link }
@@ -1125,15 +1125,21 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     // Observe the local interface that accepted this authenticated inbound connection.
                     let inboundIf: String? = nil // carrying interface comes from the kernel route to the remote address
                     let remoteAddr = remoteHostString(from: conn) ?? inboundHost
-                    var inboundLink = Self.liveConnectionLink(remoteHost: remoteAddr, interfaceName: inboundIf)
+                    let routedInbound = Self.liveConnectionLink(remoteHost: remoteAddr, interfaceName: inboundIf)
+                    var inboundLink = routedInbound
                         ?? InterfaceClassifier.classifyPathInUse(remoteHost: remoteAddr, interfaceName: nil)
-                    if inboundLink == .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt),
-                       let alt = InterfaceClassifier.fallbackLinkForPeer(host: remoteAddr, observedLink: nil) {
-                        inboundLink = alt
+                    // Confirmed only if the kernel route identified the carrying interface and it was not replaced.
+                    var inboundConfirmed = routedInbound != nil && routedInbound != .loopback && routedInbound != .unknown
+                    if inboundLink == .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt) {
+                        if let alt = InterfaceClassifier.fallbackLinkForPeer(host: remoteAddr, observedLink: nil) {
+                            inboundLink = alt
+                        }
+                        // A fallback replacement (or a stale Thunderbolt route) is never a confirmed live observation.
+                        inboundConfirmed = false
                     }
                     if inboundLink != .loopback && inboundLink != .unknown && !first.nodeID.isEmpty && first.nodeID != identity.nodeID {
-                        lock.withLock { self.inboundObservedLink[first.nodeID] = (inboundLink, Date()) }
-                        if Self.liveConnectionLink(remoteHost: remoteAddr, interfaceName: inboundIf) != nil {
+                        if inboundConfirmed {
+                            lock.withLock { self.inboundObservedLink[first.nodeID] = (inboundLink, Date()) }
                             recordLiveObservedLink(nodeID: first.nodeID, link: inboundLink)
                         }
                         let ep = lock.withLock { self.peerEndpoints[first.nodeID] }
