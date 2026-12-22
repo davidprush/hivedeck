@@ -449,4 +449,224 @@ struct HiveDeckTestSuite {
         }
         #expect(rolePropagated, "Role change on Node-A (Node-C -> Draft / Speculator) must propagate to all 3 peers")
     }
+
+    // MARK: - 13. Pass 5: Atomic Fleet Persistence Across Relaunch & Remove Deletion
+
+    @Test("Atomic fleet persistence reloads saved peers on relaunch and drops them on Remove")
+    @MainActor
+    func testAtomicFleetPersistenceAcrossRelaunchAndRemove() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-persist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let storeURL = tempDir.appendingPathComponent("fleet.json")
+        let store = FleetPersistenceStore(storeURL: storeURL)
+
+        let vm1 = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        let savedPeer = SwarmNode(
+            id: "peer-persist-b",
+            displayName: "Peer-Persist-B",
+            chipName: "Apple M3 Max · 64 GB",
+            memoryTotalGB: 64,
+            hostAddress: "127.0.0.1",
+            port: 54321,
+            linkType: .thunderbolt,
+            linkRTTMs: 0.3,
+            linkGoodputGbps: 18.0,
+            computeRole: .shardedWorker,
+            resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
+            lifecycleState: .active,
+            tlsFingerprint: "deadbeef0123456789abcdef01234567",
+            isLocal: false,
+            lastSeen: Date(),
+            telemetry: NodeTelemetrySnapshot(gpuUtilizationPercent: 42, memoryUsedGB: 20, memoryTotalGB: 64),
+            footnote: "paired · TLS pinned"
+        )
+        vm1.plan.nodes.append(savedPeer)
+        vm1.discovery.restorePersistedPeer(
+            nodeID: savedPeer.id,
+            host: savedPeer.hostAddress,
+            port: savedPeer.port,
+            psk: "654321",
+            tlsFingerprint: savedPeer.tlsFingerprint,
+            publicKeyBase64: "cHVibGljLWtleQ=="
+        )
+        vm1.persistFleet()
+
+        #expect(FileManager.default.fileExists(atPath: storeURL.path))
+
+        // Relaunch with same store: identity & peer must reload with zero re-pairing
+        let vm2 = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        #expect(vm2.identity.nodeID == vm1.identity.nodeID)
+        #expect(vm2.identity.tlsFingerprint == vm1.identity.tlsFingerprint)
+        let reloaded = vm2.plan.nodes.first(where: { $0.id == "peer-persist-b" })
+        #expect(reloaded != nil)
+        #expect(reloaded?.displayName == "Peer-Persist-B")
+        #expect(reloaded?.lifecycleState == .offline)
+        #expect(vm2.discovery.endpoint(for: "peer-persist-b")?.port == 54321)
+        #expect(vm2.plan.swarmState == .serving)
+
+        // Explicit Remove drops peer from persisted store atomically
+        vm2.requestRemove(nodeID: "peer-persist-b")
+        vm2.confirmPendingPreview()
+        #expect(vm2.plan.visibleNodes.contains(where: { $0.id == "peer-persist-b" }) == false)
+        #expect(vm2.discovery.endpoint(for: "peer-persist-b") == nil)
+
+        let vm3 = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        #expect(vm3.plan.visibleNodes.contains(where: { $0.id == "peer-persist-b" }) == false)
+        #expect(store.load()?.peers.isEmpty == true)
+    }
+
+    // MARK: - 14. Pass 5: Offline Failover, Multi-Role Absorption (1..N Online Nodes) & Reassign Roles
+
+    @Test("Unreachable peer transitions to OFFLINE, auto-absorbs roles onto surviving online node(s), and supports manual Reassign Roles")
+    @MainActor
+    func testOfflineFailoverMultiRoleAbsorptionAndReassign() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-offline-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        let localID = vm.identity.nodeID
+        // Local node starts as Worker with Witness only; remote Node-B is Coordinator+Owner; remote Node-C is Draft+Doctor
+        if let localIdx = vm.plan.nodes.firstIndex(where: { $0.id == localID }) {
+            vm.plan.nodes[localIdx].computeRole = .shardedWorker
+            vm.plan.nodes[localIdx].resilience = ResilienceFlags(owner: false, doctor: false, witness: true)
+        }
+        let nodeB = SwarmNode(
+            id: "node-b-coord",
+            displayName: "Node-B",
+            chipName: "Apple M2 Ultra · 128 GB",
+            memoryTotalGB: 128,
+            hostAddress: "127.0.0.1",
+            port: 54001,
+            linkType: .thunderbolt,
+            computeRole: .coordinator,
+            resilience: ResilienceFlags(owner: true, doctor: false, witness: false),
+            lifecycleState: .active,
+            isLocal: false,
+            telemetry: NodeTelemetrySnapshot(gpuUtilizationPercent: 55, memoryUsedGB: 40, memoryTotalGB: 128, decodeTokPerSec: 60)
+        )
+        let nodeC = SwarmNode(
+            id: "node-c-draft",
+            displayName: "Node-C",
+            chipName: "Apple M2 · 24 GB",
+            memoryTotalGB: 24,
+            hostAddress: "127.0.0.1",
+            port: 54002,
+            linkType: .wifi,
+            computeRole: .draftSpeculator,
+            resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
+            lifecycleState: .active,
+            isLocal: false,
+            telemetry: NodeTelemetrySnapshot(gpuUtilizationPercent: 30, memoryUsedGB: 10, memoryTotalGB: 24)
+        )
+        vm.plan.nodes.append(contentsOf: [nodeB, nodeC])
+
+        // Drop Coordinator+Owner (Node-B): 2 misses -> OFFLINE + automatic Coordinator/Owner failover
+        vm.handlePeerReachability(peerID: "node-b-coord", reachable: false, offlineThreshold: 2)
+        vm.handlePeerReachability(peerID: "node-b-coord", reachable: false, offlineThreshold: 2)
+
+        let offlineB = vm.plan.nodes.first(where: { $0.id == "node-b-coord" })!
+        #expect(offlineB.isOffline == true)
+        #expect(offlineB.statusBadgeLabel == "OFFLINE")
+        #expect(offlineB.telemetry.gpuUtilizationPercent == 0)
+        #expect(vm.plan.swarmState == .serving)
+
+        // Drop Node-C as well -> single surviving local Mac absorbs ALL roles (Coordinator + Owner + Doctor + Witness)
+        vm.handlePeerReachability(peerID: "node-c-draft", reachable: false, offlineThreshold: 2)
+        vm.handlePeerReachability(peerID: "node-c-draft", reachable: false, offlineThreshold: 2)
+
+        let survivor = vm.plan.nodes.first(where: { $0.id == localID })!
+        #expect(survivor.computeRole == .coordinator)
+        #expect(survivor.resilience.owner == true)
+        #expect(survivor.resilience.doctor == true)
+        #expect(survivor.resilience.witness == true)
+        #expect(vm.plan.swarmState == .serving)
+        #expect(vm.quorumStatus.hasQuorum == true)
+        #expect(RolePlanner().validate(vm.plan).isEmpty)
+
+        // Also test explicit Reassign Roles from an offline node holding a role onto an online target
+        if let bIdx = vm.plan.nodes.firstIndex(where: { $0.id == "node-b-coord" }) {
+            vm.plan.nodes[bIdx].resilience = ResilienceFlags(owner: false, doctor: true, witness: false)
+        }
+        if let localIdx = vm.plan.nodes.firstIndex(where: { $0.id == localID }) {
+            vm.plan.nodes[localIdx].resilience.doctor = false
+        }
+        vm.requestReassignRoles(fromNodeID: "node-b-coord", toNodeID: localID)
+        let afterReassign = vm.plan.nodes.first(where: { $0.id == localID })!
+        #expect(afterReassign.resilience.doctor == true)
+        #expect(afterReassign.resilience.owner == true)
+        #expect(afterReassign.resilience.witness == true)
+    }
+
+    // MARK: - 15. Pass 5: Auto-Reconnect When Offline Peer Returns Online
+
+    @Test("Offline peer auto-reconnects when reachable again and restores live telemetry with zero manual re-pairing")
+    @MainActor
+    func testOfflinePeerAutoReconnectRestoresLiveTelemetry() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-reconnect-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+
+        // Start a real TLS-pinned peer listener B
+        let idB = NodeIdentity()
+        let discB = PeerDiscoveryService(identity: idB, localInfo: LocalHostInfo(displayName: "Peer-B-Live", chipName: "Apple Silicon", memoryTotalGB: 32, modelIdentifier: "Mac-Test"))
+        let liveSnapB = NodeTelemetrySnapshot(gpuUtilizationPercent: 48, memoryUsedGB: 14.2, memoryTotalGB: 32, decodeTokPerSec: 64.5)
+        discB.setTelemetryProvider { liveSnapB }
+        let (portB, sessionB) = try await discB.startHosting(port: 0, fixedPairingCode: "778899", advertiseBonjour: false)
+        defer { discB.stopHosting() }
+
+        // Seed store with Peer-B persisted as if paired in an earlier session
+        let persistedB = PersistedPeerRecord(
+            id: idB.nodeID,
+            displayName: "Peer-B-Live",
+            chipName: "Apple Silicon",
+            memoryTotalGB: 32,
+            hostAddress: "127.0.0.1",
+            port: portB,
+            linkType: .loopback,
+            linkRTTMs: 0.2,
+            linkGoodputGbps: 10.0,
+            tlsFingerprint: idB.tlsFingerprint,
+            publicKeyBase64: idB.publicKeyBase64,
+            clusterPSK: sessionB.code,
+            computeRole: .shardedWorker,
+            resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
+            lastSeen: Date().addingTimeInterval(-120),
+            footnote: "paired · TLS pinned",
+            wasStandby: false
+        )
+        try store.save(PersistedFleetRecord(
+            clusterID: "reconnect-cluster",
+            revision: 3,
+            modelID: "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+            estimatedModelGB: 0.25,
+            distributionMode: .pipeline,
+            peers: [persistedB]
+        ))
+
+        // Launch VM A pointing at the same store — Peer-B starts OFFLINE then auto-reconnects via background probe
+        let vmA = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: true)
+        defer { vmA.stopTimers() }
+
+        // Trigger/wait for background reconnect probe (up to 4 seconds)
+        var reconnected = false
+        for _ in 0..<40 {
+            if let peer = vmA.plan.nodes.first(where: { $0.id == idB.nodeID }),
+               !peer.isOffline,
+               peer.telemetry.memoryUsedGB > 0 {
+                reconnected = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        #expect(reconnected == true)
+        let peerNow = vmA.plan.nodes.first(where: { $0.id == idB.nodeID })!
+        #expect(peerNow.lifecycleState == .active)
+        #expect(peerNow.telemetry.memoryUsedGB >= 14.0)
+        #expect(vmA.eventFeed.contains(where: { $0.message.contains("Auto-reconnected Peer-B-Live") }))
+    }
 }

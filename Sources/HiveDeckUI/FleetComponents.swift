@@ -147,10 +147,13 @@ public struct FleetNodeCardView: View {
     let onJoin: () -> Void
     let onDrain: () -> Void
     let onRemove: () -> Void
+    var onlineTargets: [SwarmNode] = []
+    var onReassignRoles: ((String) -> Void)? = nil
     /// Compact mode (narrow/short windows): smaller paddings, footnote folded into the link row.
     var compact: Bool = false
 
     private var borderTint: Color {
+        if node.isOffline { return palette.border.opacity(0.75) }
         switch node.computeRole {
         case .coordinator: return palette.blue.opacity(0.65)
         case .shardedWorker: return palette.purple.opacity(0.45)
@@ -164,6 +167,7 @@ public struct FleetNodeCardView: View {
         case "SERVING": return palette.green
         case "DRAFTING": return palette.teal
         case "DRAINING": return palette.amber
+        case "OFFLINE": return palette.textMuted
         default: return palette.textMuted
         }
     }
@@ -207,19 +211,34 @@ public struct FleetNodeCardView: View {
                 Text("LINK")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
-                LinkBadgeView(linkType: node.linkType, palette: palette, compact: compact)
-                if compact && !node.footnote.isEmpty {
-                    Text("· " + node.footnote)
-                        .font(.system(size: 8.5, design: .monospaced))
+                if node.isOffline {
+                    Text("UNREACHABLE")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                    Spacer(minLength: 4)
+                    Text("last seen \(node.lastSeenSummary)")
+                        .font(.system(size: 9.5, weight: .regular, design: .monospaced))
                         .foregroundStyle(palette.textMuted)
                         .lineLimit(1)
-                        .truncationMode(.tail)
+                } else {
+                    LinkBadgeView(linkType: node.linkType, palette: palette, compact: compact)
+                    if compact && !node.footnote.isEmpty {
+                        Text("· " + node.footnote)
+                            .font(.system(size: 8.5, design: .monospaced))
+                            .foregroundStyle(palette.textMuted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                    Text(node.formattedLinkMetrics)
+                        .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 4)
-                Text(node.formattedLinkMetrics)
-                    .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
             }
 
             Spacer(minLength: 0)
@@ -256,10 +275,12 @@ public struct FleetNodeCardView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? roleColor : palette.border, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                        .disabled(node.isOffline)
                         .layoutPriority(role == .shardedWorker ? 2 : 1)
                     }
                 }
             }
+            .opacity(node.isOffline ? 0.45 : 1.0)
 
             Spacer(minLength: 0)
             // Layer 2: Resilience Roles checkboxes
@@ -290,28 +311,31 @@ public struct FleetNodeCardView: View {
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(enabled ? palette.green.opacity(0.6) : palette.border, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                        .disabled(node.isOffline)
                     }
                 }
             }
+            .opacity(node.isOffline ? 0.45 : 1.0)
 
             Spacer(minLength: 0)
             // GPU & MEM bars
             VStack(spacing: 3.5) {
                 MetricBarRow(
                     label: "GPU",
-                    fraction: node.telemetry.gpuUtilizationPercent / 100.0,
-                    valueText: String(format: "%.0f%%", node.telemetry.gpuUtilizationPercent),
-                    tint: palette.blue,
+                    fraction: node.isOffline ? 0 : node.telemetry.gpuUtilizationPercent / 100.0,
+                    valueText: node.isOffline ? "—" : String(format: "%.0f%%", node.telemetry.gpuUtilizationPercent),
+                    tint: node.isOffline ? palette.borderStrong : palette.blue,
                     palette: palette
                 )
                 MetricBarRow(
                     label: "MEM",
-                    fraction: node.telemetry.memoryFraction,
-                    valueText: String(format: "%.1f / %.0f GB", node.telemetry.memoryUsedGB, node.memoryTotalGB),
-                    tint: palette.cyan,
+                    fraction: node.isOffline ? 0 : node.telemetry.memoryFraction,
+                    valueText: node.isOffline ? String(format: "— / %.0f GB", node.memoryTotalGB) : String(format: "%.1f / %.0f GB", node.telemetry.memoryUsedGB, node.memoryTotalGB),
+                    tint: node.isOffline ? palette.borderStrong : palette.cyan,
                     palette: palette
                 )
             }
+            .opacity(node.isOffline ? 0.55 : 1.0)
 
             Spacer(minLength: 0)
             // Decode + Thermal + Footnote
@@ -319,16 +343,16 @@ public struct FleetNodeCardView: View {
                 Text("DECODE")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
-                Text(node.telemetry.decodeTokPerSec > 0 ? String(format: "%.1f tok/s", node.telemetry.decodeTokPerSec) : "—")
+                Text(node.isOffline ? "—" : (node.telemetry.decodeTokPerSec > 0 ? String(format: "%.1f tok/s", node.telemetry.decodeTokPerSec) : "—"))
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(palette.textPrimary)
+                    .foregroundStyle(node.isOffline ? palette.textMuted : palette.textPrimary)
                 Spacer()
-                Text("THERMAL")
+                Text(node.isOffline ? "STATUS" : "THERMAL")
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
-                Text(node.telemetry.thermal.rawValue)
+                Text(node.isOffline ? "Auto-reconnect" : node.telemetry.thermal.rawValue)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(node.telemetry.thermal == .nominal ? palette.green : palette.amber)
+                    .foregroundStyle(node.isOffline ? palette.textMuted : (node.telemetry.thermal == .nominal ? palette.green : palette.amber))
             }
 
             if !compact && !node.footnote.isEmpty {
@@ -339,9 +363,50 @@ public struct FleetNodeCardView: View {
             }
 
             Spacer(minLength: 0)
-            // Action Buttons: Join / Drain + Remove
+            // Action Buttons: Reassign Roles (when offline) or Join / Drain + Remove
             HStack(spacing: 6) {
-                if node.lifecycleState == .standby || node.lifecycleState == .paired || node.computeRole == .standby {
+                if node.isOffline {
+                    if onlineTargets.count > 1, let onReassignRoles {
+                        Menu {
+                            ForEach(onlineTargets) { target in
+                                Button("Reassign to \(target.displayName)") {
+                                    onReassignRoles(target.id)
+                                }
+                            }
+                        } label: {
+                            Text("Reassign Roles")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.amber)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 3.5)
+                                .background(palette.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.amber.opacity(0.55), lineWidth: 1))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                    } else {
+                        Button {
+                            if let target = onlineTargets.first {
+                                onReassignRoles?(target.id)
+                            }
+                        } label: {
+                            Text("Reassign Roles")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.amber)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 3.5)
+                                .background(palette.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.amber.opacity(0.55), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(onlineTargets.isEmpty)
+                        .opacity(onlineTargets.isEmpty ? 0.45 : 1.0)
+                    }
+                } else if node.lifecycleState == .standby || node.lifecycleState == .paired || node.computeRole == .standby {
                     Button(action: onJoin) {
                         Text("Join")
                             .font(.system(size: 11, weight: .semibold))
@@ -381,8 +446,11 @@ public struct FleetNodeCardView: View {
         .padding(.horizontal, compact ? 6 : 7)
         .padding(.vertical, compact ? 4 : 7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(borderTint, lineWidth: 1.2))
+        .background(node.isOffline ? palette.surface.opacity(0.85) : palette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(borderTint, style: StrokeStyle(lineWidth: 1.2, dash: node.isOffline ? [5, 3] : []))
+        )
     }
 }
 
@@ -415,36 +483,46 @@ public struct MiniTelemetryHUDCard: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                Text(node.computeRole.rawValue)
+                if !node.isOffline && node.resilience.activeRoles.count >= 2 {
+                    Text(node.resilience.activeRoles.map(\.rawValue).joined(separator: "+"))
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.green)
+                        .lineLimit(1)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(palette.green.opacity(0.14), in: Capsule())
+                }
+                Text(node.isOffline ? "OFFLINE" : node.computeRole.rawValue)
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(roleTint)
+                    .foregroundStyle(node.isOffline ? palette.textMuted : roleTint)
+                    .lineLimit(1)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(roleTint.opacity(0.14), in: Capsule())
+                    .background((node.isOffline ? palette.textMuted : roleTint).opacity(0.14), in: Capsule())
             }
 
             Spacer(minLength: 0)
             MetricBarRow(
                 label: "GPU",
-                fraction: node.telemetry.gpuUtilizationPercent / 100.0,
-                valueText: String(format: "%.0f%%", node.telemetry.gpuUtilizationPercent),
-                tint: palette.blue,
+                fraction: node.isOffline ? 0 : node.telemetry.gpuUtilizationPercent / 100.0,
+                valueText: node.isOffline ? "—" : String(format: "%.0f%%", node.telemetry.gpuUtilizationPercent),
+                tint: node.isOffline ? palette.borderStrong : palette.blue,
                 palette: palette
             )
             Spacer(minLength: 0)
             MetricBarRow(
                 label: "MEM",
-                fraction: node.telemetry.memoryFraction,
-                valueText: String(format: "%.0f%%", node.telemetry.memoryFraction * 100.0),
-                tint: palette.cyan,
+                fraction: node.isOffline ? 0 : node.telemetry.memoryFraction,
+                valueText: node.isOffline ? "—" : String(format: "%.0f%%", node.telemetry.memoryFraction * 100.0),
+                tint: node.isOffline ? palette.borderStrong : palette.cyan,
                 palette: palette
             )
             Spacer(minLength: 0)
             MetricBarRow(
                 label: "KV HIT",
-                fraction: node.telemetry.kvCacheHitRate ?? 0,
-                valueText: node.telemetry.kvCacheHitRate.map { String(format: "%.0f%%", $0 * 100.0) } ?? "—",
-                tint: palette.purple,
+                fraction: node.isOffline ? 0 : (node.telemetry.kvCacheHitRate ?? 0),
+                valueText: node.isOffline ? "—" : (node.telemetry.kvCacheHitRate.map { String(format: "%.0f%%", $0 * 100.0) } ?? "—"),
+                tint: node.isOffline ? palette.borderStrong : palette.purple,
                 palette: palette
             )
 
@@ -471,8 +549,8 @@ public struct MiniTelemetryHUDCard: View {
                     Text("DECODE tok/s")
                         .font(.system(size: 8, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.textMuted)
-                    SparklineView(values: node.telemetry.decodeHistory, tint: palette.blue, palette: palette)
-                    Text(node.telemetry.decodeTokPerSec > 0 ? String(format: "%.1f", node.telemetry.decodeTokPerSec) : "—")
+                    SparklineView(values: node.isOffline ? [] : node.telemetry.decodeHistory, tint: node.isOffline ? palette.borderStrong : palette.blue, palette: palette)
+                    Text(!node.isOffline && node.telemetry.decodeTokPerSec > 0 ? String(format: "%.1f", node.telemetry.decodeTokPerSec) : "—")
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.textPrimary)
                 }
@@ -480,8 +558,8 @@ public struct MiniTelemetryHUDCard: View {
                     Text("PREFILL tok/s")
                         .font(.system(size: 8, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.textMuted)
-                    SparklineView(values: node.telemetry.prefillHistory, tint: palette.teal, palette: palette)
-                    Text(node.telemetry.prefillTokPerSec > 0 ? String(format: "%.0f", node.telemetry.prefillTokPerSec) : "—")
+                    SparklineView(values: node.isOffline ? [] : node.telemetry.prefillHistory, tint: node.isOffline ? palette.borderStrong : palette.teal, palette: palette)
+                    Text(!node.isOffline && node.telemetry.prefillTokPerSec > 0 ? String(format: "%.0f", node.telemetry.prefillTokPerSec) : "—")
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.textPrimary)
                 }
@@ -490,20 +568,37 @@ public struct MiniTelemetryHUDCard: View {
 
             Spacer(minLength: 0)
             HStack {
-                Text("THERMAL")
-                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(palette.textMuted)
-                Text(node.telemetry.thermal.rawValue)
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(node.telemetry.thermal == .nominal ? palette.green : palette.amber)
-                Spacer()
-                LinkBadgeView(linkType: node.linkType, palette: palette, compact: true)
+                if node.isOffline {
+                    Text("LAST SEEN")
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                    Text(node.lastSeenSummary)
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                    Spacer()
+                    Text("OFFLINE")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                } else {
+                    Text("THERMAL")
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                    Text(node.telemetry.thermal.rawValue)
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(node.telemetry.thermal == .nominal ? palette.green : palette.amber)
+                    Spacer()
+                    LinkBadgeView(linkType: node.linkType, palette: palette, compact: true)
+                }
             }
         }
         .padding(7)
+        .opacity(node.isOffline ? 0.58 : 1.0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
+        .background(node.isOffline ? palette.surface.opacity(0.85) : palette.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(palette.border, style: StrokeStyle(lineWidth: 1, dash: node.isOffline ? [5, 3] : []))
+        )
     }
 }
 
@@ -639,11 +734,12 @@ public struct TopologyCanvasCard: View {
                         let step = count > 1 ? usableW / CGFloat(count - 1) : 0
                         let yLine: CGFloat = size.height * 0.62
 
-                        // Self-heal ring green dashed arc
-                        if count >= 2 {
+                        // Self-heal ring green dashed arc spans only online nodes
+                        let onlineIdx = nodes.indices.filter { !nodes[$0].isOffline }
+                        if onlineIdx.count >= 2, let firstOnline = onlineIdx.first, let lastOnline = onlineIdx.last {
                             var arc = Path()
-                            let startX = padX
-                            let endX = padX + step * CGFloat(min(count - 1, 2))
+                            let startX = padX + step * CGFloat(firstOnline)
+                            let endX = padX + step * CGFloat(lastOnline)
                             arc.move(to: CGPoint(x: startX, y: yLine - 6))
                             arc.addQuadCurve(
                                 to: CGPoint(x: endX, y: yLine - 6),
@@ -660,7 +756,9 @@ public struct TopologyCanvasCard: View {
                             seg.move(to: CGPoint(x: x1, y: yLine))
                             seg.addLine(to: CGPoint(x: x2, y: yLine))
                             let targetNode = nodes[i + 1]
+                            let eitherOffline = nodes[i].isOffline || targetNode.isOffline
                             let linkColor: Color = {
+                                if eitherOffline { return palette.textMuted.opacity(0.45) }
                                 switch targetNode.linkType {
                                 case .thunderbolt: return palette.blue
                                 case .wifi: return palette.purple
@@ -668,7 +766,7 @@ public struct TopologyCanvasCard: View {
                                 default: return palette.teal
                                 }
                             }()
-                            let isIdle = targetNode.computeRole == .standby
+                            let isIdle = eitherOffline || targetNode.computeRole == .standby
                             ctx.stroke(
                                 seg,
                                 with: .color(linkColor),
@@ -679,16 +777,20 @@ public struct TopologyCanvasCard: View {
                         // Node dots
                         for (i, n) in nodes.enumerated() {
                             let cx = count > 1 ? padX + step * CGFloat(i) : size.width / 2
-                            let dotColor: Color = {
-                                switch n.computeRole {
-                                case .coordinator: return palette.blue
-                                case .shardedWorker: return palette.purple
-                                case .draftSpeculator: return palette.teal
-                                case .standby: return palette.amber
-                                }
-                            }()
                             let rect = CGRect(x: cx - 5, y: yLine - 5, width: 10, height: 10)
-                            ctx.fill(Path(ellipseIn: rect), with: .color(dotColor))
+                            if n.isOffline {
+                                ctx.stroke(Path(ellipseIn: rect), with: .color(palette.textMuted), style: StrokeStyle(lineWidth: 1.6, dash: [3, 2]))
+                            } else {
+                                let dotColor: Color = {
+                                    switch n.computeRole {
+                                    case .coordinator: return palette.blue
+                                    case .shardedWorker: return palette.purple
+                                    case .draftSpeculator: return palette.teal
+                                    case .standby: return palette.amber
+                                    }
+                                }()
+                                ctx.fill(Path(ellipseIn: rect), with: .color(dotColor))
+                            }
                         }
                     }
                     .frame(minHeight: 40, maxHeight: .infinity)
@@ -698,10 +800,10 @@ public struct TopologyCanvasCard: View {
                             VStack(spacing: 2) {
                                 Text(node.displayName)
                                     .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundStyle(palette.textPrimary)
+                                    .foregroundStyle(node.isOffline ? palette.textMuted : palette.textPrimary)
                                     .lineLimit(1)
                                 let resStr = node.resilience.activeRoles.map(\.rawValue).joined(separator: " · ")
-                                Text(resStr.isEmpty ? node.computeRole.rawValue : "\(node.computeRole.rawValue) · \(resStr)")
+                                Text(node.isOffline ? "OFFLINE · \(node.lastSeenSummary)" : (resStr.isEmpty ? node.computeRole.rawValue : "\(node.computeRole.rawValue) · \(resStr)"))
                                     .font(.system(size: 8.5, design: .monospaced))
                                     .foregroundStyle(palette.textMuted)
                                     .lineLimit(1)

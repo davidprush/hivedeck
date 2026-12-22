@@ -22,6 +22,7 @@ public enum LifecycleActionKind: String, Sendable {
     case remove = "Remove"
     case changeComputeRole = "Change Compute Role"
     case toggleResilience = "Toggle Resilience Role"
+    case reassignRoles = "Reassign Roles"
 }
 
 public struct PlanActionPreview: Equatable, Sendable, Identifiable {
@@ -90,19 +91,20 @@ public struct RolePlanner: Sendable {
             ))
         }
 
-        let owners = visible.filter { $0.resilience.owner }
-        if !visible.isEmpty && owners.isEmpty {
-            issues.append(ValidationIssue(severity: .warning, message: "No Owner resilience role assigned; plan mutations lack an authority node."))
+        let online = plan.onlineNodes
+        let owners = online.filter { $0.resilience.owner }
+        if !online.isEmpty && owners.isEmpty {
+            issues.append(ValidationIssue(severity: .warning, message: "No online Owner resilience role assigned; plan mutations lack an authority node."))
         }
 
-        let doctors = visible.filter { $0.resilience.doctor }
-        if !visible.isEmpty && doctors.isEmpty {
-            issues.append(ValidationIssue(severity: .warning, message: "No Doctor resilience role assigned; automated self-heal monitoring is disabled."))
+        let doctors = online.filter { $0.resilience.doctor }
+        if !online.isEmpty && doctors.isEmpty {
+            issues.append(ValidationIssue(severity: .warning, message: "No online Doctor resilience role assigned; automated self-heal monitoring is disabled."))
         }
 
-        let witnesses = visible.filter { $0.resilience.witness }
-        if visible.count >= 2 && witnesses.isEmpty {
-            issues.append(ValidationIssue(severity: .warning, message: "No Witness resilience role assigned; quorum tie-breaking is inactive."))
+        let witnesses = online.filter { $0.resilience.witness }
+        if !online.isEmpty && witnesses.isEmpty {
+            issues.append(ValidationIssue(severity: .warning, message: "No online Witness resilience role assigned; quorum tie-breaking is inactive."))
         }
 
         return issues
@@ -235,5 +237,205 @@ public struct RolePlanner: Sendable {
             warnings: issues,
             proposedPlan: next
         )
+    }
+
+    /// Transfers Layer 1/2 roles from an offline (or any source) node onto a surviving online node,
+    /// preserving the target node's existing Layer 2 resilience roles (multi-role absorption).
+    public func previewReassignRoles(plan: SwarmPlan, fromNodeID: String, toNodeID: String) -> PlanActionPreview? {
+        guard fromNodeID != toNodeID,
+              let fromIdx = plan.nodes.firstIndex(where: { $0.id == fromNodeID }),
+              let toIdx = plan.nodes.firstIndex(where: { $0.id == toNodeID }),
+              plan.nodes[toIdx].lifecycleState != .offline,
+              plan.nodes[toIdx].lifecycleState != .removed else {
+            return nil
+        }
+
+        var next = plan
+        let fromName = next.nodes[fromIdx].displayName
+        let toName = next.nodes[toIdx].displayName
+        let sourceRes = next.nodes[fromIdx].resilience
+        let sourceCompute = next.nodes[fromIdx].computeRole
+
+        var transferred: [String] = []
+
+        if sourceCompute == .coordinator {
+            for i in next.nodes.indices where i != toIdx && next.nodes[i].computeRole == .coordinator && next.nodes[i].lifecycleState == .active {
+                next.nodes[i].computeRole = .shardedWorker
+            }
+            next.nodes[toIdx].computeRole = .coordinator
+            next.nodes[toIdx].lifecycleState = .active
+            transferred.append("Coordinator")
+        } else if sourceCompute != .standby && (next.nodes[toIdx].computeRole == .standby || next.nodes[toIdx].lifecycleState != .active) {
+            next.nodes[toIdx].computeRole = sourceCompute
+            next.nodes[toIdx].lifecycleState = .active
+            transferred.append(sourceCompute.rawValue)
+        }
+
+        if sourceRes.owner {
+            next.nodes[toIdx].resilience.owner = true
+            transferred.append("Owner")
+        }
+        if sourceRes.doctor {
+            next.nodes[toIdx].resilience.doctor = true
+            transferred.append("Doctor")
+        }
+        if sourceRes.witness {
+            next.nodes[toIdx].resilience.witness = true
+            transferred.append("Witness")
+        }
+
+        // If the offline node had already had its roles cleared during auto-failover, ensure target holds missing online resilience roles.
+        if transferred.isEmpty {
+            if !next.onlineNodes.contains(where: { $0.resilience.owner }) {
+                next.nodes[toIdx].resilience.owner = true
+                transferred.append("Owner")
+            }
+            if !next.onlineNodes.contains(where: { $0.resilience.doctor }) {
+                next.nodes[toIdx].resilience.doctor = true
+                transferred.append("Doctor")
+            }
+            if !next.onlineNodes.contains(where: { $0.resilience.witness }) {
+                next.nodes[toIdx].resilience.witness = true
+                transferred.append("Witness")
+            }
+            if transferred.isEmpty {
+                // Transfer any remaining compute role intent or grant Witness/Doctor backup on target
+                if !next.nodes[toIdx].resilience.witness {
+                    next.nodes[toIdx].resilience.witness = true
+                    transferred.append("Witness")
+                } else if !next.nodes[toIdx].resilience.doctor {
+                    next.nodes[toIdx].resilience.doctor = true
+                    transferred.append("Doctor")
+                }
+            }
+        }
+
+        next.nodes[fromIdx].resilience = ResilienceFlags()
+        if next.nodes[fromIdx].computeRole == .coordinator {
+            next.nodes[fromIdx].computeRole = .standby
+        }
+        next.revision += 1
+        next.updatedAt = Date()
+
+        let roleDesc = transferred.isEmpty ? "roles" : transferred.joined(separator: " + ")
+        let issues = validate(next)
+        return PlanActionPreview(
+            kind: .reassignRoles,
+            nodeID: fromNodeID,
+            nodeName: fromName,
+            summary: "Reassigned \(roleDesc) from \(fromName) to \(toName).",
+            warnings: issues,
+            proposedPlan: next
+        )
+    }
+
+    /// Marks a node OFFLINE (preserving it as a dimmed card with zeroed live telemetry) and automatically
+    /// fails over Coordinator/Owner and any orphaned Layer 2 roles onto surviving online node(s).
+    public func markNodeOfflineAndFailover(plan: SwarmPlan, nodeID: String) -> (plan: SwarmPlan, summary: String?) {
+        guard let idx = plan.nodes.firstIndex(where: { $0.id == nodeID }),
+              !plan.nodes[idx].isLocal,
+              plan.nodes[idx].lifecycleState != .removed else {
+            return (plan, nil)
+        }
+
+        var next = plan
+        let failedName = next.nodes[idx].displayName
+        let wasCoordinator = next.nodes[idx].computeRole == .coordinator
+        let oldRes = next.nodes[idx].resilience
+
+        next.nodes[idx].lifecycleState = .offline
+        next.nodes[idx].telemetry.gpuUtilizationPercent = 0
+        next.nodes[idx].telemetry.memoryUsedGB = 0
+        next.nodes[idx].telemetry.kvCacheHitRate = nil
+        next.nodes[idx].telemetry.decodeTokPerSec = 0
+        next.nodes[idx].telemetry.prefillTokPerSec = 0
+
+        let onlineIndices = next.nodes.indices.filter {
+            $0 != idx && next.nodes[$0].lifecycleState != .offline && next.nodes[$0].lifecycleState != .removed
+        }
+
+        var actions: [String] = []
+        if let primaryIdx = onlineIndices.first(where: { next.nodes[$0].computeRole == .coordinator })
+            ?? onlineIndices.first(where: { next.nodes[$0].resilience.owner })
+            ?? onlineIndices.first(where: { next.nodes[$0].lifecycleState == .active })
+            ?? onlineIndices.first {
+
+            // Fail over Coordinator if needed
+            if wasCoordinator || !onlineIndices.contains(where: { next.nodes[$0].computeRole == .coordinator && next.nodes[$0].lifecycleState == .active }) {
+                next.nodes[primaryIdx].lifecycleState = .active
+                next.nodes[primaryIdx].computeRole = .coordinator
+                next.nodes[idx].computeRole = .standby
+                actions.append("Coordinator failed over to \(next.nodes[primaryIdx].displayName)")
+            }
+
+            // Fail over Owner if no online node holds Owner
+            if oldRes.owner || !onlineIndices.contains(where: { next.nodes[$0].resilience.owner }) {
+                next.nodes[primaryIdx].resilience.owner = true
+                next.nodes[idx].resilience.owner = false
+                if oldRes.owner {
+                    actions.append("Owner absorbed by \(next.nodes[primaryIdx].displayName)")
+                }
+            }
+
+            // Absorb orphaned Doctor onto surviving online node (prefer secondary online node if 2+, else primary)
+            if oldRes.doctor && !onlineIndices.contains(where: { next.nodes[$0].resilience.doctor }) {
+                let docTarget = onlineIndices.first(where: { $0 != primaryIdx }) ?? primaryIdx
+                next.nodes[docTarget].resilience.doctor = true
+                next.nodes[idx].resilience.doctor = false
+                actions.append("Doctor absorbed by \(next.nodes[docTarget].displayName)")
+            }
+
+            // Absorb orphaned Witness onto surviving online node (prefer primary/coordinator or surviving node)
+            if oldRes.witness && !onlineIndices.contains(where: { next.nodes[$0].resilience.witness }) {
+                let witTarget = onlineIndices.first(where: { $0 != primaryIdx && !next.nodes[$0].resilience.doctor }) ?? primaryIdx
+                next.nodes[witTarget].resilience.witness = true
+                next.nodes[idx].resilience.witness = false
+                actions.append("Witness absorbed by \(next.nodes[witTarget].displayName)")
+            }
+
+            // Update distribution mode cleanly for single surviving node
+            let activeShards = next.nodes.filter {
+                $0.lifecycleState == .active && ($0.computeRole == .coordinator || $0.computeRole == .shardedWorker)
+            }.count
+            next.distributionMode = activeShards >= 2 ? .pipeline : .singleNode
+        }
+
+        next.revision += 1
+        next.updatedAt = Date()
+        let detail = actions.isEmpty
+            ? "\(failedName) unreachable · marked OFFLINE (swarm continues serving)"
+            : "\(failedName) offline · " + actions.joined(separator: " · ") + " · swarm serving"
+        return (next, detail)
+    }
+
+    /// Restores a previously OFFLINE node when it comes back online, preserving the single-Coordinator invariant.
+    public func markNodeOnline(plan: SwarmPlan, nodeID: String, telemetry: NodeTelemetrySnapshot? = nil) -> (plan: SwarmPlan, reconnected: Bool) {
+        guard let idx = plan.nodes.firstIndex(where: { $0.id == nodeID }),
+              plan.nodes[idx].lifecycleState == .offline else {
+            return (plan, false)
+        }
+
+        var next = plan
+        let hasOnlineCoordinator = next.onlineNodes.contains(where: { $0.computeRole == .coordinator && $0.lifecycleState == .active })
+        if next.nodes[idx].computeRole == .coordinator && hasOnlineCoordinator {
+            next.nodes[idx].computeRole = .shardedWorker
+        } else if next.nodes[idx].computeRole == .standby {
+            next.nodes[idx].computeRole = hasOnlineCoordinator ? .shardedWorker : .coordinator
+        }
+        next.nodes[idx].lifecycleState = .active
+        next.nodes[idx].lastSeen = Date()
+        if let telemetry {
+            next.nodes[idx].telemetry = telemetry
+        }
+
+        let activeShards = next.nodes.filter {
+            $0.lifecycleState == .active && ($0.computeRole == .coordinator || $0.computeRole == .shardedWorker)
+        }.count
+        if activeShards >= 2 {
+            next.distributionMode = .pipeline
+        }
+        next.revision += 1
+        next.updatedAt = Date()
+        return (next, true)
     }
 }

@@ -194,7 +194,7 @@ public struct HiveDeckRootView: View {
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                             .foregroundStyle(p.textSecondary)
                             .fixedSize(horizontal: true, vertical: false)
-                        Text("\(vm.plan.activeNodes.count) active · \(vm.plan.standbyNodes.count) standby")
+                        Text(vm.plan.offlineNodes.isEmpty ? "\(vm.plan.activeNodes.count) active · \(vm.plan.standbyNodes.count) standby" : "\(vm.plan.activeNodes.count) active · \(vm.plan.offlineNodes.count) offline")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(p.textMuted)
                             .fixedSize(horizontal: true, vertical: false)
@@ -450,6 +450,8 @@ public struct HiveDeckRootView: View {
             onJoin: { vm.requestJoin(nodeID: node.id) },
             onDrain: { vm.requestDrain(nodeID: node.id) },
             onRemove: { vm.requestRemove(nodeID: node.id) },
+            onlineTargets: vm.onlineReassignTargets(excluding: node.id),
+            onReassignRoles: { targetID in vm.requestReassignRoles(fromNodeID: node.id, toNodeID: targetID) },
             compact: compact
         )
     }

@@ -188,6 +188,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var onPeerPaired: (@Sendable (SwarmNode) -> ClusterRosterSnapshot?)?
     private var onRosterReceived: (@Sendable (ClusterRosterSnapshot, Bool) -> Void)?
     private var onPeerTelemetryReceived: (@Sendable (String, NodeTelemetrySnapshot) -> Void)?
+    private var onPeerReachabilityChanged: (@Sendable (String, Bool) -> Void)?
     private var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
     private var discoveredPeers: [DiscoveredPeer] = []
     public private(set) var listeningPort: UInt16 = 0
@@ -220,6 +221,10 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         lock.withLock { self.onPeerTelemetryReceived = handler }
     }
 
+    public func setOnPeerReachabilityChanged(_ handler: @escaping @Sendable (String, Bool) -> Void) {
+        lock.withLock { self.onPeerReachabilityChanged = handler }
+    }
+
     public func setOnDiscoveredPeersChanged(_ handler: @escaping @Sendable ([DiscoveredPeer]) -> Void) {
         lock.withLock { self.onDiscoveredPeersChanged = handler }
     }
@@ -250,6 +255,39 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
     public func allKnownEndpoints() -> [KnownPeerEndpoint] {
         lock.withLock { Array(peerEndpoints.values) }
+    }
+
+    public func endpoint(for nodeID: String) -> KnownPeerEndpoint? {
+        lock.withLock { peerEndpoints[nodeID] }
+    }
+
+    public func removePeer(nodeID: String) {
+        lock.withLock {
+            peerEndpoints.removeValue(forKey: nodeID)
+            pinnedPeers.removeValue(forKey: nodeID)
+            peerPublicKeys.removeValue(forKey: nodeID)
+        }
+    }
+
+    public func restorePersistedPeer(
+        nodeID: String,
+        host: String,
+        port: UInt16,
+        psk: String,
+        tlsFingerprint: String,
+        publicKeyBase64: String
+    ) {
+        guard nodeID != identity.nodeID else { return }
+        pinPeer(nodeID: nodeID, fingerprint: tlsFingerprint, publicKeyBase64: publicKeyBase64.isEmpty ? nil : publicKeyBase64)
+        if !host.isEmpty && port > 0 && !psk.isEmpty {
+            registerPeerEndpoint(KnownPeerEndpoint(
+                nodeID: nodeID,
+                host: host,
+                port: port,
+                psk: psk,
+                tlsFingerprint: tlsFingerprint
+            ))
+        }
     }
 
     public func allPublicKeys() -> [String: String] {
@@ -567,6 +605,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             guard ack.kind == .rosterAck else { return }
 
             let expectedFP = pinnedFingerprint(for: ack.nodeID) ?? endpoint.tlsFingerprint
+            let reachCB = lock.withLock { self.onPeerReachabilityChanged }
+            reachCB?(endpoint.nodeID, true)
             if let peerStatus = ack.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
                 let cb = lock.withLock { self.onPeerTelemetryReceived }
                 cb?(ack.nodeID, peerStatus.payload)
@@ -577,7 +617,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 cb?(peerRoster.payload, false)
             }
         } catch {
-            // Peer temporarily unreachable; Doctor / Self-Heal monitors liveness
+            let reachCB = lock.withLock { self.onPeerReachabilityChanged }
+            reachCB?(endpoint.nodeID, false)
         }
     }
 
@@ -624,6 +665,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
                 if let peerStatus = first.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
                     pinPeer(nodeID: first.nodeID, fingerprint: peerStatus.tlsFingerprint, publicKeyBase64: peerStatus.signerPublicKeyBase64)
+                    let reachCB = lock.withLock { self.onPeerReachabilityChanged }
+                    reachCB?(first.nodeID, true)
                     let cb = lock.withLock { self.onPeerTelemetryReceived }
                     cb?(first.nodeID, peerStatus.payload)
                 }

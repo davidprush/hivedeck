@@ -99,21 +99,35 @@ public final class SwarmViewModel {
     public let telemetryCollector: UserlandTelemetryCollector
     public let mlxEngine: MLXRuntimeEngine
     public let resilienceEngine: ResilienceEngine
+    public let persistenceStore: FleetPersistenceStore
 
     private var telemetryTimer: Timer?
     private var heartbeatCounter: Int = 0
     private var clusterID: String = UUID().uuidString
     private var isMeshSyncInFlight: Bool = false
+    private var missedProbeCounts: [String: Int] = [:]
     private let rosterBox = LatestRosterBox()
     private let fixtureMode: Bool
+    private let autoStartNetworking: Bool
 
-    public init(useFixtureSwarm: Bool = false, initialTab: HiveDeckTab = .fleet, initialTheme: HiveDeckThemeMode = .slate, openChatDrawer: Bool = false, fixtureNodeCount: Int = 4) {
+    public init(
+        useFixtureSwarm: Bool = false,
+        initialTab: HiveDeckTab = .fleet,
+        initialTheme: HiveDeckThemeMode = .slate,
+        openChatDrawer: Bool = false,
+        fixtureNodeCount: Int = 4,
+        fixtureOfflineCount: Int = 0,
+        persistenceStore: FleetPersistenceStore = FleetPersistenceStore(),
+        autoStartNetworking: Bool = true
+    ) {
         self.fixtureMode = useFixtureSwarm
+        self.persistenceStore = persistenceStore
+        self.autoStartNetworking = autoStartNetworking
         self.selectedTab = initialTab
         self.themeMode = initialTheme
         self.isChatDrawerOpen = openChatDrawer
 
-        let id = NodeIdentity()
+        let id = useFixtureSwarm ? NodeIdentity() : persistenceStore.loadOrCreateIdentity()
         self.identity = id
         self.localTLSFingerprint = id.shortFingerprint
         self.discovery = PeerDiscoveryService(identity: id)
@@ -128,9 +142,27 @@ public final class SwarmViewModel {
             if keep < fixturePlan.nodes.count {
                 fixturePlan.nodes = Array(fixturePlan.nodes.prefix(keep))
             }
+            var fixtureFeed = built.feed
+            let offlineCount = max(0, min(fixtureOfflineCount, max(0, fixturePlan.nodes.count - 1)))
+            if offlineCount > 0 {
+                let offlineTargets = fixturePlan.nodes.filter { !$0.isLocal }.suffix(offlineCount)
+                for target in offlineTargets {
+                    if let idx = fixturePlan.nodes.firstIndex(where: { $0.id == target.id }) {
+                        fixturePlan.nodes[idx].lastSeen = Date().addingTimeInterval(-185)
+                    }
+                    let (updated, summary) = planner.markNodeOfflineAndFailover(plan: fixturePlan, nodeID: target.id)
+                    fixturePlan = updated
+                    if let summary {
+                        fixtureFeed.insert(
+                            SwarmFeedEntry(kind: .recovery, roleTag: "DOCTOR", message: summary, isAlert: true),
+                            at: 0
+                        )
+                    }
+                }
+            }
             self.plan = fixturePlan
             self.compositor = built.compositor
-            self.eventFeed = built.feed
+            self.eventFeed = fixtureFeed
             self.chatMessages = [
                 HiveDeckChatMessage(
                     role: .user,
@@ -171,12 +203,60 @@ public final class SwarmViewModel {
                 telemetry: initialSnap,
                 footnote: "this Mac · runs HiveDeck"
             )
+            var initialNodes: [SwarmNode] = [localNode]
+            var loadedModelID = MLXModelDescriptor.defaultCatalog[0].modelID
+            var loadedModelGB = MLXModelDescriptor.defaultCatalog[0].estimatedMemoryGB
+            var loadedRevision = 1
+            var loadedFeed: [SwarmFeedEntry] = [
+                SwarmFeedEntry(kind: .heartbeat, roleTag: "OWNER", message: "Local coordinator \(localInfo.displayName) online · pure-userland telemetry active", isAlert: false),
+                SwarmFeedEntry(kind: .heartbeat, roleTag: "DOCTOR", message: "Metal/IOKit 1 Hz HUD running (zero admin prompts)", isAlert: false),
+                SwarmFeedEntry(kind: .link, roleTag: "WITNESS", message: "Ready for 6-digit TLS-pinned peer pairing via Bonjour or manual host", isAlert: false)
+            ]
+
+            if let saved = persistenceStore.load() {
+                self.clusterID = saved.clusterID
+                loadedModelID = saved.modelID.isEmpty ? loadedModelID : saved.modelID
+                loadedModelGB = saved.estimatedModelGB > 0 ? saved.estimatedModelGB : loadedModelGB
+                loadedRevision = max(1, saved.revision)
+                if let savedRes = saved.localResilience {
+                    initialNodes[0].resilience = savedRes
+                }
+                // Local surviving Mac must remain online Coordinator + Owner until peers reconnect
+                initialNodes[0].computeRole = .coordinator
+                initialNodes[0].resilience.owner = true
+                initialNodes[0].resilience.doctor = true
+                initialNodes[0].resilience.witness = true
+
+                for peer in saved.peers where peer.id != id.nodeID {
+                    initialNodes.append(peer.toOfflineSwarmNode())
+                    discovery.restorePersistedPeer(
+                        nodeID: peer.id,
+                        host: peer.hostAddress,
+                        port: peer.port,
+                        psk: peer.clusterPSK,
+                        tlsFingerprint: peer.tlsFingerprint,
+                        publicKeyBase64: peer.publicKeyBase64
+                    )
+                }
+                if !saved.peers.isEmpty {
+                    loadedFeed.insert(
+                        SwarmFeedEntry(
+                            kind: .link,
+                            roleTag: "OWNER",
+                            message: "Reloaded \(saved.peers.count) saved peer\(saved.peers.count == 1 ? "" : "s") · background reconnect probes active",
+                            isAlert: false
+                        ),
+                        at: 0
+                    )
+                }
+            }
+
             self.plan = SwarmPlan(
-                modelID: MLXModelDescriptor.defaultCatalog[0].modelID,
-                estimatedModelGB: MLXModelDescriptor.defaultCatalog[0].estimatedMemoryGB,
+                modelID: loadedModelID,
+                estimatedModelGB: loadedModelGB,
                 distributionMode: .singleNode,
-                nodes: [localNode],
-                revision: 1
+                nodes: initialNodes,
+                revision: loadedRevision
             )
             self.compositor = CompositorMetrics(
                 prefixCacheHitRate: 0.0,
@@ -185,15 +265,13 @@ public final class SwarmViewModel {
                 draftDepth: 2,
                 parityStatus: .pending
             )
-            self.eventFeed = [
-                SwarmFeedEntry(kind: .heartbeat, roleTag: "OWNER", message: "Local coordinator \(localInfo.displayName) online · pure-userland telemetry active", isAlert: false),
-                SwarmFeedEntry(kind: .heartbeat, roleTag: "DOCTOR", message: "Metal/IOKit 1 Hz HUD running (zero admin prompts)", isAlert: false),
-                SwarmFeedEntry(kind: .link, roleTag: "WITNESS", message: "Ready for 6-digit TLS-pinned peer pairing via Bonjour or manual host", isAlert: false)
-            ]
+            self.eventFeed = loadedFeed
         }
 
-        wireDiscovery()
-        startTimers()
+        if autoStartNetworking {
+            wireDiscovery()
+            startTimers()
+        }
     }
 
     public var palette: HiveDeckPalette {
@@ -246,6 +324,7 @@ public final class SwarmViewModel {
                 self.plan.revision += 1
                 self.plan.updatedAt = Date()
                 self.appendFeed(kind: .link, roleTag: "OWNER", message: "Paired \(newNode.displayName) (TLS pinned · \(newNode.linkType.rawValue)) · gossiping cluster roster (epoch \(self.plan.revision))")
+                self.persistFleet()
                 _ = self.currentRosterSnapshot()
                 sem.signal()
             }
@@ -265,6 +344,7 @@ public final class SwarmViewModel {
                         roleTag: "OWNER",
                         message: "Synced cluster roster (epoch \(self.plan.revision) · \(self.plan.visibleNodes.count) Macs)"
                     )
+                    self.persistFleet()
                 }
             }
         }
@@ -272,9 +352,17 @@ public final class SwarmViewModel {
             Task { @MainActor in
                 guard let self else { return }
                 if let idx = self.plan.nodes.firstIndex(where: { $0.id == peerID }) {
+                    if self.plan.nodes[idx].lifecycleState == .offline {
+                        self.handlePeerReachability(peerID: peerID, reachable: true)
+                    }
                     self.plan.nodes[idx].telemetry = snap
                     self.plan.nodes[idx].lastSeen = Date()
                 }
+            }
+        }
+        discovery.setOnPeerReachabilityChanged { [weak self] peerID, reachable in
+            Task { @MainActor in
+                self?.handlePeerReachability(peerID: peerID, reachable: reachable)
             }
         }
 
@@ -288,6 +376,10 @@ public final class SwarmViewModel {
                 self.pairingCode = session.code
                 self.pairingRemainingText = session.formattedRemaining
                 self.discovery.startBrowsing()
+                if !self.fixtureMode && !self.discovery.allKnownEndpoints().isEmpty {
+                    let roster = self.currentRosterSnapshot()
+                    await self.discovery.broadcastRosterAndTelemetry(roster)
+                }
             } catch {
                 let fallback = PairingCodeSession(hostFingerprint: identity.tlsFingerprint)
                 self.pairingCode = fallback.code
@@ -429,6 +521,7 @@ public final class SwarmViewModel {
                     plan.distributionMode = .pipeline
                     plan.revision += 1
                 }
+                persistFleet()
                 pairingSuccessMessage = "Paired \(result.node.displayName) with TLS pin \(result.node.tlsFingerprint.prefix(12))…"
                 appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(result.node.linkType.rawValue)")
             } catch {
@@ -464,6 +557,83 @@ public final class SwarmViewModel {
         pendingPreview = planner.previewRemove(plan: plan, nodeID: nodeID)
     }
 
+    public func onlineReassignTargets(excluding nodeID: String) -> [SwarmNode] {
+        plan.onlineNodes.filter { $0.id != nodeID }
+    }
+
+    public func requestReassignRoles(fromNodeID: String, toNodeID: String) {
+        if let preview = planner.previewReassignRoles(plan: plan, fromNodeID: fromNodeID, toNodeID: toNodeID) {
+            applyPreviewImmediately(preview)
+        }
+    }
+
+    public func handlePeerReachability(peerID: String, reachable: Bool, offlineThreshold: Int = 2) {
+        guard let idx = plan.nodes.firstIndex(where: { $0.id == peerID }),
+              !plan.nodes[idx].isLocal,
+              plan.nodes[idx].lifecycleState != .removed else {
+            return
+        }
+        if reachable {
+            missedProbeCounts[peerID] = 0
+            if plan.nodes[idx].lifecycleState == .offline {
+                let name = plan.nodes[idx].displayName
+                let (updated, reconnected) = planner.markNodeOnline(plan: plan, nodeID: peerID)
+                if reconnected {
+                    plan = updated
+                    statusBanner = "Auto-reconnected \(name) · live telemetry restored"
+                    appendFeed(
+                        kind: .link,
+                        roleTag: "DOCTOR",
+                        message: "Auto-reconnected \(name) · live telemetry restored (zero manual re-pairing)"
+                    )
+                    persistFleet()
+                    broadcastRosterUpdate()
+                }
+            }
+        } else {
+            let misses = (missedProbeCounts[peerID] ?? 0) + 1
+            missedProbeCounts[peerID] = misses
+            if misses >= offlineThreshold && plan.nodes[idx].lifecycleState != .offline {
+                let (updated, summary) = planner.markNodeOfflineAndFailover(plan: plan, nodeID: peerID)
+                plan = updated
+                if let summary {
+                    statusBanner = summary
+                    appendFeed(kind: .recovery, roleTag: "DOCTOR", message: summary, isAlert: true)
+                }
+                persistFleet()
+                broadcastRosterUpdate()
+            }
+        }
+    }
+
+    public func persistFleet() {
+        guard !fixtureMode else { return }
+        let pubKeys = discovery.allPublicKeys()
+        let fallbackPSK = discovery.currentPairingSession()?.code ?? ""
+        let localNode = plan.nodes.first(where: { $0.isLocal })
+        let remotePeers: [PersistedPeerRecord] = plan.visibleNodes
+            .filter { !$0.isLocal }
+            .map { node in
+                let ep = discovery.endpoint(for: node.id)
+                return PersistedPeerRecord(
+                    node: node,
+                    publicKeyBase64: pubKeys[node.id] ?? "",
+                    clusterPSK: ep?.psk ?? fallbackPSK
+                )
+            }
+        let record = PersistedFleetRecord(
+            clusterID: clusterID,
+            revision: plan.revision,
+            modelID: plan.modelID,
+            estimatedModelGB: plan.estimatedModelGB,
+            distributionMode: plan.distributionMode,
+            localComputeRole: localNode?.computeRole,
+            localResilience: localNode?.resilience,
+            peers: remotePeers
+        )
+        try? persistenceStore.save(record)
+    }
+
     public func confirmPendingPreview() {
         guard let preview = pendingPreview else { return }
         applyPreviewImmediately(preview)
@@ -479,8 +649,13 @@ public final class SwarmViewModel {
         undoStack.append(record)
         if undoStack.count > 20 { undoStack.removeFirst() }
         plan = preview.proposedPlan
+        if preview.kind == .remove {
+            discovery.removePeer(nodeID: preview.nodeID)
+            missedProbeCounts.removeValue(forKey: preview.nodeID)
+        }
         statusBanner = preview.summary
-        appendFeed(kind: .heartbeat, roleTag: "OWNER", message: preview.summary)
+        appendFeed(kind: preview.kind == .reassignRoles ? .recovery : .heartbeat, roleTag: "OWNER", message: preview.summary)
+        persistFleet()
         broadcastRosterUpdate()
     }
 
@@ -490,6 +665,7 @@ public final class SwarmViewModel {
         plan.revision += 1
         statusBanner = "Undid: \(last.description)"
         appendFeed(kind: .recovery, roleTag: "OWNER", message: "Rolled back: \(last.description)")
+        persistFleet()
         broadcastRosterUpdate()
     }
 

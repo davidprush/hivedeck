@@ -199,6 +199,9 @@ public extension SwarmPlan {
             for member in roster.members {
                 if let idx = updatedNodes.firstIndex(where: { $0.id == member.nodeID }) {
                     if updatedNodes[idx].id != localNodeID {
+                        if updatedNodes[idx].lifecycleState == .offline && member.lifecycleState != .offline && member.lifecycleState != .removed {
+                            updatedNodes[idx].lifecycleState = member.lifecycleState
+                        }
                         let incomingHasRealMem = member.telemetry.memoryUsedGB > 0
                         let localMissingMem = updatedNodes[idx].telemetry.memoryUsedGB <= 0
                         if incomingHasRealMem && (localMissingMem || member.telemetry.timestamp >= updatedNodes[idx].telemetry.timestamp) {

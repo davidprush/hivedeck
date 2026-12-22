@@ -124,21 +124,21 @@ public final class ResilienceEngine: @unchecked Sendable {
         lock.withLock { leaseEpoch }
     }
 
-    /// Owner authority check: verifies at least one visible node holds the Owner toggle.
+    /// Owner authority check: verifies at least one online node holds the Owner toggle.
     public func hasOwnerAuthority(in plan: SwarmPlan) -> Bool {
-        plan.visibleNodes.contains(where: { $0.resilience.owner })
+        plan.onlineNodes.contains(where: { $0.resilience.owner })
     }
 
     /// Witness quorum verification (lightweight tie-breaker, zero GPU allocation).
     public func verifyQuorum(in plan: SwarmPlan) -> QuorumStatus {
-        let visible = plan.visibleNodes
-        let owners = visible.filter { $0.resilience.owner }.count
-        let doctors = visible.filter { $0.resilience.doctor }.count
-        let witnesses = visible.filter { $0.resilience.witness }.count
+        let online = plan.onlineNodes
+        let owners = online.filter { $0.resilience.owner }.count
+        let doctors = online.filter { $0.resilience.doctor }.count
+        let witnesses = online.filter { $0.resilience.witness }.count
         let epoch = currentEpoch()
 
         let hasQuorum: Bool
-        if visible.count <= 1 {
+        if online.count <= 1 {
             hasQuorum = owners >= 1
         } else {
             // Quorum holds when we have an Owner plus at least one Doctor or Witness tie-breaker

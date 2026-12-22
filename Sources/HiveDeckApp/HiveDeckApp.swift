@@ -71,7 +71,11 @@ struct HiveDeckApp: App {
                 fixtureNodeCount = n
             }
         }
-        let useFixture = args.contains("--fixture") || args.contains("--fixture-nodes")
+        var fixtureOfflineCount = 0
+        if let idx = args.firstIndex(of: "--fixture-offline"), idx + 1 < args.count, let n = Int(args[idx + 1]) {
+            fixtureOfflineCount = n
+        }
+        let useFixture = args.contains("--fixture") || args.contains("--fixture-nodes") || args.contains("--fixture-offline")
         let openChatDrawer = args.contains("--chat-drawer")
 
         var initialTab: HiveDeckTab = .fleet
@@ -107,7 +111,8 @@ struct HiveDeckApp: App {
             initialTab: initialTab,
             initialTheme: initialTheme,
             openChatDrawer: openChatDrawer,
-            fixtureNodeCount: fixtureNodeCount
+            fixtureNodeCount: fixtureNodeCount,
+            fixtureOfflineCount: fixtureOfflineCount
         )
         _vm = State(initialValue: model)
         appDelegate.desiredSize = NSSize(width: width, height: height)

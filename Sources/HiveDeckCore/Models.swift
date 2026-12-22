@@ -72,6 +72,7 @@ public enum NodeLifecycleState: String, Codable, CaseIterable, Sendable {
     case standby = "STANDBY"
     case active = "ACTIVE"
     case draining = "DRAINING"
+    case offline = "OFFLINE"
     case removed = "REMOVED"
 }
 
@@ -257,9 +258,25 @@ public struct SwarmNode: Codable, Equatable, Identifiable, Sendable {
         return String(displayName.prefix(2)).uppercased()
     }
 
+    public var isOffline: Bool {
+        lifecycleState == .offline
+    }
+
+    public var lastSeenSummary: String {
+        let elapsed = max(0, Int(Date().timeIntervalSince(lastSeen)))
+        if elapsed < 10 { return "just now" }
+        if elapsed < 60 { return "\(elapsed)s ago" }
+        let mins = elapsed / 60
+        if mins < 60 { return "\(mins)m ago" }
+        let hrs = mins / 60
+        if hrs < 24 { return "\(hrs)h ago" }
+        return "\(hrs / 24)d ago"
+    }
+
     public var statusBadgeLabel: String {
         switch lifecycleState {
         case .draining: return "DRAINING"
+        case .offline: return "OFFLINE"
         case .removed: return "REMOVED"
         case .discovered: return "DISCOVERED"
         case .paired, .standby: return "STANDBY"
@@ -312,12 +329,20 @@ public struct SwarmPlan: Codable, Equatable, Sendable {
         nodes.filter { $0.lifecycleState != .removed }
     }
 
+    public var onlineNodes: [SwarmNode] {
+        visibleNodes.filter { $0.lifecycleState != .offline }
+    }
+
+    public var offlineNodes: [SwarmNode] {
+        visibleNodes.filter { $0.lifecycleState == .offline }
+    }
+
     public var activeNodes: [SwarmNode] {
         visibleNodes.filter { $0.lifecycleState == .active && $0.computeRole != .standby }
     }
 
     public var standbyNodes: [SwarmNode] {
-        visibleNodes.filter { $0.lifecycleState == .standby || $0.lifecycleState == .paired || $0.computeRole == .standby }
+        visibleNodes.filter { $0.lifecycleState == .standby || $0.lifecycleState == .paired || ($0.lifecycleState != .offline && $0.computeRole == .standby) }
     }
 
     public var shardCount: Int {
@@ -329,18 +354,18 @@ public struct SwarmPlan: Codable, Equatable, Sendable {
     }
 
     public var averageGPUPercent: Double {
-        let list = visibleNodes
+        let list = onlineNodes
         guard !list.isEmpty else { return 0 }
         return list.reduce(0.0) { $0 + $1.telemetry.gpuUtilizationPercent } / Double(list.count)
     }
 
     public var swarmState: SwarmState {
-        let visible = visibleNodes
-        if visible.isEmpty { return .idle }
-        if visible.contains(where: { $0.lifecycleState == .draining }) { return .draining }
+        let online = onlineNodes
+        if online.isEmpty { return .idle }
+        if online.contains(where: { $0.lifecycleState == .draining }) { return .draining }
         let coordinators = activeNodes.filter { $0.computeRole == .coordinator }
         if coordinators.isEmpty { return .degraded }
-        if visible.contains(where: { $0.telemetry.thermal == .critical || $0.telemetry.swapUsedMB >= 2048 }) {
+        if online.contains(where: { $0.telemetry.thermal == .critical || $0.telemetry.swapUsedMB >= 2048 }) {
             return .degraded
         }
         return .serving
