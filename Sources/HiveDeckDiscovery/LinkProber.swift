@@ -29,7 +29,7 @@ public enum LinkProber {
         let connection = NWConnection(to: endpoint, using: .tcp)
         let start = CFAbsoluteTimeGetCurrent()
 
-        let connected: Bool = await withCheckedContinuation { continuation in
+        let (connected, connectedAddress): (Bool, String?) = await withCheckedContinuation { continuation in
             let queue = DispatchQueue(label: "hivedeck.linkprobe.\(UUID().uuidString)")
             final class Gate: @unchecked Sendable {
                 var resumed = false
@@ -41,13 +41,14 @@ public enum LinkProber {
                 case .ready:
                     if !gate.resumed {
                         gate.resumed = true
+                        let address = NumericAddress.text(of: connection.currentPath?.remoteEndpoint)
                         connection.cancel()
-                        continuation.resume(returning: true)
+                        continuation.resume(returning: (true, address))
                     }
                 case .failed, .cancelled:
                     if !gate.resumed {
                         gate.resumed = true
-                        continuation.resume(returning: false)
+                        continuation.resume(returning: (false, nil))
                     }
                 default:
                     break
@@ -59,7 +60,7 @@ public enum LinkProber {
                 if !gate.resumed {
                     gate.resumed = true
                     connection.cancel()
-                    continuation.resume(returning: false)
+                    continuation.resume(returning: (false, nil))
                 }
             }
         }
@@ -67,7 +68,9 @@ public enum LinkProber {
         let elapsedMs = max(0.1, (CFAbsoluteTimeGetCurrent() - start) * 1000.0)
         // Same route-first decision as recorded observations. Unknown stays unknown: no subnet-order or
         // preference-rank guess, and no label at all for a path that did not connect.
-        let linkType = connected ? await InterfaceClassifier.classifyPathResolving(remoteHost: host) : .unknown
+        let linkType = connected
+            ? await InterfaceClassifier.classifyConnectedPath(remoteHost: host, connectedAddress: connectedAddress)
+            : .unknown
 
         let estimatedGbps = InterfaceClassifier.estimatedBandwidthGbps(for: linkType)
         return LinkProbeResult(

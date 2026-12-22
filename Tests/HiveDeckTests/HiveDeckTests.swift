@@ -1391,8 +1391,8 @@ struct HiveDeckTestSuite {
         // No route, Ethernet and Wi-Fi subnet matches -> unknown (not list order).
         #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.ethernet, .wifi]) == .unknown)
         #expect(InterfaceClassifier.choosePathLink(route: .unknown, subnetMatches: [.wifi, .ethernet]) == .unknown)
-        // Single agreed subnet type used only when route is unknown.
-        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.wifi, .wifi]) == .wifi)
+        // Changed in Pass 14: with no route, even agreeing subnet matches do not identify the link.
+        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.wifi, .wifi]) == .unknown)
         #expect(InterfaceClassifier.choosePathLink(route: .ethernet, subnetMatches: [.wifi, .wifi]) == .ethernet)
         #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: []) == .unknown)
     }
@@ -1456,8 +1456,8 @@ struct HiveDeckTestSuite {
         let dead = await LinkProber.probe(host: "nonexistent-peer-name.invalid", port: port, timeoutSeconds: 1)
         #expect(!dead.reachable)
         #expect(dead.linkType == .unknown)
-        // Receiving side with an address that cannot be tied to an interface.
-        #expect(await PeerDiscoveryService.pairingLink(joinerHost: "nonexistent-peer-name.invalid", remoteAddress: nil) == .unknown)
+        // Receiving side of a connection whose local address is not available (Pass 14: arrival, not route).
+        #expect(KernelPathLookup.arrivalLink(localAddress: nil, remoteAddress: nil) == .unknown)
     }
 
     @Test("Pass 13: pairing label follows the real kernel route, ignoring a scope suffix on the address")
@@ -1479,8 +1479,8 @@ struct HiveDeckTestSuite {
         let expected = InterfaceClassifier.classify(interfaceName: name)
         guard expected != .loopback, expected != .thunderbolt else { return }
 
-        #expect(await PeerDiscoveryService.pairingLink(joinerHost: target, remoteAddress: target) == expected)
-        #expect(await PeerDiscoveryService.pairingLink(joinerHost: target, remoteAddress: target + "%bridge0") == expected)
+        #expect(await InterfaceClassifier.classifyConnectedPath(remoteHost: target, connectedAddress: target) == expected)
+        #expect(await InterfaceClassifier.classifyConnectedPath(remoteHost: target, connectedAddress: target + "%bridge0") == expected)
         #expect(InterfaceClassifier.classifyPathInUse(remoteHost: target, interfaceName: nil) == expected)
     }
 
@@ -1520,17 +1520,16 @@ struct HiveDeckTestSuite {
         #expect(InterfaceClassifier.choosePathLink(route: .thunderbolt, subnetMatches: [], thunderboltHasCarrier: true) == .thunderbolt)
         #expect(InterfaceClassifier.choosePathLink(route: .wifi, subnetMatches: [.ethernet], thunderboltHasCarrier: false) == .wifi)
 
-        func decide(_ routed: LinkType?, _ classified: LinkType, carrier: Bool, _ alt: LinkType?) -> (link: LinkType, isLive: Bool) {
-            PeerDiscoveryService.outboundPathDecision(
-                routed: routed, classified: classified, thunderboltHasCarrier: carrier, staleReplacement: { alt }
-            )
+        // Changed in Pass 14: no replacement link and no subnet-derived link are accepted any more.
+        func decide(_ routed: LinkType?, carrier: Bool) -> (link: LinkType, isLive: Bool) {
+            PeerDiscoveryService.outboundPathDecision(routed: routed, thunderboltHasCarrier: carrier)
         }
-        #expect(decide(.thunderbolt, .unknown, carrier: false, nil) == (.unknown, false))
-        #expect(decide(.thunderbolt, .unknown, carrier: false, .ethernet) == (.ethernet, false))
-        #expect(decide(.thunderbolt, .thunderbolt, carrier: true, nil) == (.thunderbolt, true))
-        #expect(decide(.wifi, .wifi, carrier: false, .ethernet) == (.wifi, true))
-        #expect(decide(nil, .ethernet, carrier: false, nil) == (.ethernet, false))
-        #expect(decide(nil, .unknown, carrier: true, .ethernet) == (.unknown, false))
+        #expect(decide(.thunderbolt, carrier: false) == (.unknown, false))
+        #expect(decide(.thunderbolt, carrier: true) == (.thunderbolt, true))
+        #expect(decide(.wifi, carrier: false) == (.wifi, true))
+        #expect(decide(nil, carrier: false) == (.unknown, false))
+        #expect(decide(.unknown, carrier: true) == (.unknown, false))
+        #expect(decide(.loopback, carrier: true) == (.loopback, false))
     }
 
     @Test("Pass 13: subnet matching skips interfaces that are down or have no carrier")
@@ -1618,6 +1617,231 @@ struct HiveDeckTestSuite {
             let src = try String(contentsOf: dir.appendingPathComponent(file), encoding: .utf8)
             #expect(!src.contains("preferredLinkType"))
             #expect(!src.contains("candidate.linkType"))
+        }
+    }
+
+    // MARK: - Pass 14: undetermined paths stay unknown, arrival interface, IPv6 routes
+
+    @MainActor
+    private func makePass14ViewModel(_ nodes: [SwarmNode]) -> (SwarmViewModel, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-p14-\(UUID().uuidString)", isDirectory: true)
+        let vm = SwarmViewModel(
+            useFixtureSwarm: false,
+            persistenceStore: FleetPersistenceStore(storeURL: dir.appendingPathComponent("fleet.json")),
+            autoStartNetworking: false
+        )
+        vm.plan.nodes.append(contentsOf: nodes)
+        return (vm, dir)
+    }
+
+    private func pass14Peer(_ id: String, _ link: LinkType) -> SwarmNode {
+        SwarmNode(
+            id: id, displayName: "Node-B", chipName: "Apple Silicon", memoryTotalGB: 16,
+            hostAddress: "\(id).invalid", port: 47821, linkType: link,
+            computeRole: .shardedWorker, lifecycleState: .active, isLocal: false
+        )
+    }
+
+    /// Interface /sbin/route reports for an address, or nil when it reports no route.
+    private func systemRouteInterface(_ address: String) throws -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/sbin/route")
+        proc.arguments = ["-n", "get", address.contains(":") ? "-inet6" : "-inet", address]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        try proc.run()
+        proc.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return out.split(separator: "\n").first(where: { $0.contains("interface:") })?
+            .split(separator: ":").last?.trimmingCharacters(in: .whitespaces)
+    }
+
+    @Test("Pass 14: a stale Thunderbolt path becomes unknown, not the only other link with carrier")
+    @MainActor
+    func testStaleThunderboltDoesNotInferRemainingLink() throws {
+        let (vm, dir) = makePass14ViewModel([pass14Peer("p14-stale", .thunderbolt)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Injected: carrier lists, Thunderbolt carrier loss, no observation, no route.
+        #expect(InterfaceClassifier.fallbackLinkForPeer(
+            host: "p14-stale.invalid", observedLink: nil, routeLink: { _ in nil }, carrierLinks: [.ethernet]
+        ) == nil)
+        #expect(PeerDiscoveryService.outboundPathDecision(routed: .thunderbolt, thunderboltHasCarrier: false) == (.unknown, false))
+        // Real: whichever links have carrier on this Mac are left in place and must not become the label.
+        for _ in 0..<3 {
+            vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in nil }, routeLink: { _ in nil })
+        }
+        #expect(vm.plan.nodes.first(where: { $0.id == "p14-stale" })?.linkType == .unknown)
+        #expect(vm.availableLinks == [.unknown])
+        #expect(vm.eventFeed.filter { $0.message.contains("no longer confirmed") }.count == 1)
+    }
+
+    @Test("Pass 14: outgoing sync over a path that cannot be identified reports unknown")
+    func testOutgoingSyncReportsUnknown() async throws {
+        let host = makePass13Service("p14-sync-host")
+        let joiner = makePass13Service("p14-sync-joiner")
+        let (port, session) = try await host.startHosting(port: 0, advertiseBonjour: false)
+        defer { host.stopHosting() }
+        let paired = try await joiner.pairWithHost(host: "localhost", port: port, code: session.code)
+        let reported = PairedNodeBox()
+        joiner.setOnPeerLinkChanged { id, linkHost, linkPort, link in
+            reported.node = SwarmNode(
+                id: id, displayName: id, chipName: "", memoryTotalGB: 0, hostAddress: linkHost, port: linkPort,
+                linkType: link, computeRole: .standby, lifecycleState: .active, isLocal: false
+            )
+        }
+        // Injected: an earlier Thunderbolt observation, and the undetermined host name. Real: the TLS exchange.
+        joiner.recordLiveObservedLink(nodeID: "p14-sync-host", link: .thunderbolt, outgoing: true)
+        joiner.registerPeerEndpoint(KnownPeerEndpoint(
+            nodeID: "p14-sync-host", host: Self.undeterminedHost, port: port,
+            psk: paired.clusterPSK, tlsFingerprint: host.identity.tlsFingerprint
+        ))
+        await joiner.broadcastRosterAndTelemetry(ClusterRosterSnapshot(
+            clusterID: "p14", epoch: 1, modelID: "", estimatedModelGB: 0.25, distributionMode: .singleNode, members: []
+        ))
+        #expect(reported.node?.linkType == .unknown)
+        #expect(joiner.activeLink(for: "p14-sync-host") == .unknown)
+        #expect(joiner.liveObservedLink(for: "p14-sync-host") == nil)
+    }
+
+    @Test("Pass 14: a listed peer that pairs again gets the new label, or unknown")
+    @MainActor
+    func testRepairingReplacesOldLabel() async throws {
+        let (vm, dir) = makePass14ViewModel([pass14Peer("p14-again", .ethernet)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func label() -> LinkType? { vm.plan.nodes.first(where: { $0.id == "p14-again" })?.linkType }
+
+        // Injected: the paired node handed to the receiving side, with an unknown and then a known path.
+        for link in [LinkType.unknown, .wifi, .unknown] {
+            vm.registerPairedPeer(pass14Peer("p14-again", link))
+            #expect(label() == link)
+        }
+        #expect(vm.plan.nodes.filter { $0.id == "p14-again" }.count == 1)
+
+        // Real: the same peer pairs over TLS on loopback while listed as ETHERNET with a recent observation.
+        if let idx = vm.plan.nodes.firstIndex(where: { $0.id == "p14-again" }) { vm.plan.nodes[idx].linkType = .ethernet }
+        let received = PairedNodeBox()
+        vm.discovery.setOnPeerPaired { node in
+            received.node = node
+            return nil
+        }
+        vm.discovery.recordLiveObservedLink(nodeID: "p14-again", link: .ethernet, outgoing: true)
+        let (port, session) = try await vm.discovery.startHosting(port: 0, advertiseBonjour: false)
+        defer { vm.discovery.stopHosting() }
+        _ = try await makePass13Service("p14-again").pairWithHost(host: "localhost", port: port, code: session.code)
+        vm.registerPairedPeer(try #require(received.node))
+        #expect(label() == .loopback)
+        #expect(vm.discovery.liveObservedLink(for: "p14-again") == nil)
+    }
+
+    @Test("Pass 14: incoming label comes from the interface that owns the accepted connection's local address")
+    func testArrivalInterfaceRule() throws {
+        // Injected interface table and addresses; the rule is the production one. No Wi-Fi traffic is involved.
+        func item(_ name: String, _ address: String, up: Bool = true, link: Bool? = true) throws -> LocalInterfaceAddress {
+            LocalInterfaceAddress(name: name, address: try #require(NumericAddress(address)), flagsUpAndRunning: up, linkStateActive: link)
+        }
+        let table = [
+            try item("en5", "192.0.2.10"), try item("en0", "192.0.2.11"),
+            try item("bridge0", "198.51.100.1", link: false),
+            try item("en5", "fe80::1%en5"), try item("en0", "fe80::1%en0"), try item("en0", "2001:db8::11"),
+            try item("utun3", "203.0.113.5", link: nil), try item("en7", "203.0.113.9", up: false),
+            try item("en0", "203.0.113.20"), try item("en5", "203.0.113.20")
+        ]
+        func arrival(_ local: String?, _ remote: String? = "192.0.2.99") -> LinkType {
+            KernelPathLookup.arrivalLink(localAddress: local, remoteAddress: remote, interfaces: table)
+        }
+        // Ethernet and Wi-Fi share a subnet: the local address decides, not the route or the order.
+        #expect(arrival("192.0.2.11") == .wifi)
+        #expect(arrival("192.0.2.10") == .ethernet)
+        #expect(arrival("2001:db8::11", "2001:db8::99") == .wifi)
+        #expect(arrival("::ffff:192.0.2.11") == .wifi)
+        #expect(arrival("fe80::1%en0", "fe80::9%en0") == .wifi)
+        #expect(arrival("127.0.0.1", "127.0.0.1") == .loopback)
+        #expect(arrival("192.0.2.10", "192.0.2.11") == .loopback)
+        // Cannot be determined.
+        #expect(arrival(nil) == .unknown)
+        #expect(arrival("192.0.2.77") == .unknown)
+        #expect(arrival("fe80::1", "fe80::9") == .unknown)
+        #expect(arrival("203.0.113.20") == .unknown)
+        #expect(arrival("198.51.100.1") == .unknown)
+        #expect(arrival("203.0.113.9") == .unknown)
+        #expect(arrival("203.0.113.5") == .unknown)
+    }
+
+    @Test("Pass 14: this Mac's real interface addresses map back to their own interface")
+    func testArrivalInterfaceAgainstRealAddresses() {
+        // Real interface table; only the sender address (documentation range) is injected.
+        let real = KernelPathLookup.localAddresses()
+        #expect(real.contains { $0.address.isLoopback })
+        for item in real where !item.address.isLoopback {
+            let owners = Set(real.filter { $0.address == item.address }.map(\.name))
+            guard owners.count == 1 else { continue }
+            let text = item.address.bytes.count == 4
+                ? item.address.bytes.map(String.init).joined(separator: ".")
+                : stride(from: 0, to: 16, by: 2).map {
+                    String(Int(item.address.bytes[$0]) << 8 | Int(item.address.bytes[$0 + 1]), radix: 16)
+                }.joined(separator: ":") + (item.address.scope.map { "%" + $0 } ?? "")
+            let usable = InterfaceClassifier.carrierActive(flagsUpAndRunning: item.flagsUpAndRunning, linkStateActive: item.linkStateActive)
+            #expect(KernelPathLookup.arrivalLink(localAddress: text, remoteAddress: "192.0.2.99", interfaces: real)
+                == (usable ? InterfaceClassifier.classify(interfaceName: item.name) : .unknown))
+        }
+    }
+
+    @Test("Pass 14: an incoming observation does not override a recent outgoing one")
+    func testOutgoingObservationKeepsLabelWhenPathsDiffer() {
+        // Injected observations.
+        let service = makePass13Service("p14-asym")
+        #expect(service.recordLiveObservedLink(nodeID: "x", link: .wifi, outgoing: false))
+        #expect(service.recordLiveObservedLink(nodeID: "x", link: .ethernet, outgoing: true))
+        #expect(!service.recordLiveObservedLink(nodeID: "x", link: .wifi, outgoing: false))
+        #expect(service.recordLiveObservedLink(nodeID: "x", link: .ethernet, outgoing: false))
+        #expect(service.liveObservedLink(for: "x") == .ethernet)
+        #expect(!service.recordLiveObservedLink(nodeID: "x", link: .unknown, outgoing: true))
+    }
+
+    @Test("Pass 14: no route means unknown, and disagreeing routes mean unknown")
+    func testNoRouteIsUnknown() throws {
+        // Injected routes and subnet matches.
+        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.ethernet]) == .unknown)
+        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.ethernet, .ethernet]) == .unknown)
+        let v4 = try #require(NumericAddress("192.0.2.1")), v6 = try #require(NumericAddress("2001:db8::1"))
+        #expect(KernelPathLookup.routeLink(for: [v4], route: { _ in nil }) == nil)
+        #expect(KernelPathLookup.routeLink(for: [v4, v6], route: { $0.isIPv6 ? nil : "en5" }) == .ethernet)
+        #expect(KernelPathLookup.routeLink(for: [v4, v6], route: { $0.isIPv6 ? "en0" : "en5" }) == nil)
+        #expect(KernelPathLookup.routeLink(for: [v4, v6], route: { $0.isIPv6 ? "utun3" : "en5" }) == nil)
+        #expect(KernelPathLookup.routeLink(for: [v6], route: { _ in "en0" }) == .wifi)
+    }
+
+    @Test("Pass 14: IPv4 and IPv6 route lookups match /sbin/route on this Mac")
+    func testRouteLookupMatchesSystemForBothFamilies() async throws {
+        // Real, read-only: no packet is sent to these addresses. Covers whatever routes this Mac has; not a Wi-Fi proof.
+        var targets = ["192.0.2.1", "127.0.0.1", "::1", "2001:db8::1", "fd00::1"]
+        for item in KernelPathLookup.localAddresses() where item.flagsUpAndRunning && item.address.isIPv6 && !item.address.isLoopback {
+            if item.address.isIPv6LinkLocal {
+                targets.append("fe80::1234:5678%" + item.name)
+            } else { // a neighbour in the same /64, and the address itself
+                let prefix = stride(from: 0, to: 8, by: 2).map {
+                    String(Int(item.address.bytes[$0]) << 8 | Int(item.address.bytes[$0 + 1]), radix: 16)
+                }.joined(separator: ":")
+                targets.append(prefix + "::1234:5678")
+            }
+        }
+        for target in targets {
+            let system = try systemRouteInterface(target)
+            #expect(InterfaceClassifier.routeInterfaceName(forRemoteAddress: target) == system, "\(target)")
+        }
+        // A link-local address without its scope exists on every interface.
+        #expect(InterfaceClassifier.routeInterfaceName(forRemoteAddress: "fe80::1234:5678") == nil)
+        #expect(await InterfaceClassifier.classifyConnectedPath(remoteHost: "peer.invalid", connectedAddress: "fe80::1234:5678") == .unknown)
+        // An active IPv6 interface yields that interface's link type end to end.
+        if let item = KernelPathLookup.localAddresses().first(where: {
+            $0.address.isIPv6LinkLocal && $0.flagsUpAndRunning && $0.linkStateActive == true
+                && InterfaceClassifier.classify(interfaceName: $0.name) != .unknown
+        }) {
+            #expect(await InterfaceClassifier.classifyConnectedPath(
+                remoteHost: "peer.invalid", connectedAddress: "fe80::1234:5678%" + item.name
+            ) == InterfaceClassifier.classify(interfaceName: item.name))
         }
     }
 }

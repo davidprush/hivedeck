@@ -362,6 +362,36 @@ public final class SwarmViewModel {
         return present.contains(.loopback) ? [.loopback] : [.unknown]
     }
 
+    /// Receiving side of pairing: adds the joining Mac, or refreshes it when it was already listed.
+    func registerPairedPeer(_ newNode: SwarmNode) {
+        let wasMultiNode = plan.visibleNodes.count >= 2
+        if let idx = plan.nodes.firstIndex(where: { $0.id == newNode.id }) {
+            plan.nodes[idx].telemetry = newNode.telemetry
+            plan.nodes[idx].lastSeen = Date()
+            plan.nodes[idx].port = newNode.port
+            plan.nodes[idx].hostAddress = newNode.hostAddress
+            plan.nodes[idx].lifecycleState = .active
+            // Paired again: the label from before no longer applies, even if the new one is unknown.
+            plan.nodes[idx].linkType = newNode.linkType
+            plan.nodes[idx].linkRTTMs = newNode.linkRTTMs
+            plan.nodes[idx].linkGoodputGbps = newNode.linkGoodputGbps
+        } else {
+            var nodeToAdd = newNode
+            // Host keeps Coordinator + Owner; joining Mac gets Sharded Worker (never duplicate Coordinator)
+            nodeToAdd.computeRole = .shardedWorker
+            nodeToAdd.resilience.owner = false
+            plan.nodes.append(nodeToAdd)
+        }
+        plan.distributionMode = .pipeline
+        if wasMultiNode {
+            plan.revision += 1
+        }
+        plan.updatedAt = Date()
+        appendFeed(kind: .link, roleTag: "OWNER", message: "Paired \(newNode.displayName) (TLS pinned · \(newNode.linkType.rawValue)) · gossiping cluster roster (epoch \(plan.revision))")
+        persistFleet()
+        _ = currentRosterSnapshot()
+    }
+
     private func wireDiscovery() {
         let collector = self.telemetryCollector
         discovery.setTelemetryProvider {
@@ -433,28 +463,7 @@ public final class SwarmViewModel {
             guard let self else { return nil }
             let sem = DispatchSemaphore(value: 0)
             Task { @MainActor in
-                let wasMultiNode = self.plan.visibleNodes.count >= 2
-                if let idx = self.plan.nodes.firstIndex(where: { $0.id == newNode.id }) {
-                    self.plan.nodes[idx].telemetry = newNode.telemetry
-                    self.plan.nodes[idx].lastSeen = Date()
-                    self.plan.nodes[idx].port = newNode.port
-                    self.plan.nodes[idx].hostAddress = newNode.hostAddress
-                    self.plan.nodes[idx].lifecycleState = .active
-                } else {
-                    var nodeToAdd = newNode
-                    // Host keeps Coordinator + Owner; joining Mac gets Sharded Worker (never duplicate Coordinator)
-                    nodeToAdd.computeRole = .shardedWorker
-                    nodeToAdd.resilience.owner = false
-                    self.plan.nodes.append(nodeToAdd)
-                }
-                self.plan.distributionMode = .pipeline
-                if wasMultiNode {
-                    self.plan.revision += 1
-                }
-                self.plan.updatedAt = Date()
-                self.appendFeed(kind: .link, roleTag: "OWNER", message: "Paired \(newNode.displayName) (TLS pinned · \(newNode.linkType.rawValue)) · gossiping cluster roster (epoch \(self.plan.revision))")
-                self.persistFleet()
-                _ = self.currentRosterSnapshot()
+                self.registerPairedPeer(newNode)
                 sem.signal()
             }
             _ = sem.wait(timeout: .now() + 2.0)
@@ -633,8 +642,9 @@ public final class SwarmViewModel {
     /// If this Mac's Thunderbolt path has no carrier (bridge status inactive, even when its flags still say
     /// UP and RUNNING), any peer still labeled THUNDERBOLT cannot be reached over Thunderbolt from here.
     /// Each such peer is relabeled to the path actually carrying its traffic: the link observed on its
-    /// authenticated connection, otherwise the interface the kernel routes to that peer, otherwise the
-    /// remaining link with carrier. Peers whose label does not change get no feed line.
+    /// authenticated connection, otherwise the interface the kernel routes to that peer. If neither is known the
+    /// label becomes unknown; the only other link with carrier is not assumed. fallbackLink is a replacement supplied
+    /// explicitly by the caller (tests); the app never passes one. Peers whose label does not change get no feed line.
     public func reconcileLocalInterfaceState(
         thunderboltUp: Bool = InterfaceClassifier.isLinkCarrierActive(.thunderbolt),
         fallbackLink: LinkType? = nil,
@@ -651,7 +661,6 @@ public final class SwarmViewModel {
         }
         guard !thunderboltUp else { return }
         let routed = routeLink ?? { host in InterfaceClassifier.cachedRouteLinkType(forRemoteHost: host) }
-        let remaining = fallbackLink ?? InterfaceClassifier.carrierActiveLinks().first(where: { $0 != .thunderbolt })
 
         func usable(_ l: LinkType?) -> LinkType? {
             guard let l, l != .thunderbolt, l != .loopback, l != .unknown else { return nil }
@@ -669,12 +678,15 @@ public final class SwarmViewModel {
                 applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: obs)
                 continue
             }
-            let routed = usable(routed(peer.hostAddress))
-            let single = fallbackLink.flatMap { usable($0) } ?? {
-                let c = InterfaceClassifier.carrierActiveLinks().filter { usable($0) != nil }
-                return c.count == 1 ? c[0] : nil
-            }()
-            guard let alt = obs ?? routed ?? single else { continue }
+            guard let alt = InterfaceClassifier.fallbackLinkForPeer(
+                host: peer.hostAddress, observedLink: obs, routeLink: routed
+            ) ?? usable(fallbackLink) else {
+                // Wait for a name that is still resolving; otherwise the stale label is dropped.
+                if routeLink != nil || InterfaceClassifier.isResolutionSettled(forRemoteHost: peer.hostAddress) {
+                    applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: .unknown)
+                }
+                continue
+            }
             // applyPeerPathInUse only logs when the peer's displayed link actually changes.
             applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: alt)
             if localCandidate == nil { localCandidate = alt }
@@ -874,13 +886,14 @@ public final class SwarmViewModel {
         if !host.isEmpty && plan.nodes[idx].hostAddress != host {
             plan.nodes[idx].hostAddress = host
             changed = true
-            // Switched to another address whose carrying interface is not known: the old label no longer applies.
-            if linkType == .unknown && previousLink != .unknown && previousLink != .loopback {
-                plan.nodes[idx].linkType = .unknown
-                plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: .unknown)
-                if plan.nodes[idx].lifecycleState != .offline {
-                    appendFeed(kind: .link, roleTag: "DOCTOR", message: "\(name) \(previousLink.rawValue) path dropped · switched to another address, link not identified yet · peer stays online")
-                }
+        }
+        // The interface carrying this path is not known: an earlier label no longer applies.
+        if linkType == .unknown && previousLink != .unknown && previousLink != .loopback {
+            plan.nodes[idx].linkType = .unknown
+            plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: .unknown)
+            changed = true
+            if plan.nodes[idx].lifecycleState != .offline {
+                appendFeed(kind: .link, roleTag: "DOCTOR", message: "\(name) \(previousLink.rawValue) path no longer confirmed · link not identified yet · peer stays online")
             }
         }
         if port > 0 && plan.nodes[idx].port != port {

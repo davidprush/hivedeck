@@ -85,22 +85,16 @@ public enum InterfaceClassifier {
         return active.first?.linkType ?? .loopback
     }
 
-    /// Link label for the path to a remote host: kernel route first, then an unambiguous subnet match,
-    /// otherwise .unknown. Used by recorded observations, link probes, pairing on both sides, and fallback adoption.
+    /// Link label for the outgoing path to a remote host: the interface the kernel routes to its address, or .unknown.
+    /// Used for outgoing labels only; incoming connections use KernelPathLookup.arrivalLink.
     /// Uses cached name resolution only; background callers that need an answer now use classifyPathResolving.
     public static func classifyPathInUse(remoteHost: String, interfaceName: String?) -> LinkType {
-        let lower = remoteHost.lowercased()
-        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
-            return .loopback
-        }
         // interfaceName is intentionally ignored: callers must not pass NWPath.availableInterfaces,
         // which lists interfaces available to the path, not the one carrying the traffic.
         _ = interfaceName
-        // Resolve .local / hostnames to the IPv4 actually used, then decide route-first.
-        guard let ipv4 = cachedResolvedIPv4(remoteHost), !isLoopbackIPv4(ipv4) else { return .unknown }
+        if isLoopbackHost(remoteHost) { return .loopback }
         return choosePathLink(
-            route: cachedRouteLinkType(forRemoteHost: ipv4),
-            subnetMatches: subnetLinkMatches(remoteIP: ipv4),
+            route: cachedRouteLinkType(forRemoteHost: remoteHost),
             thunderboltHasCarrier: isLinkCarrierActive(.thunderbolt)
         )
     }
@@ -109,15 +103,33 @@ public enum InterfaceClassifier {
     /// so a first pairing with a ".local" name is not reported unknown merely because the cache is cold.
     public static func classifyPathResolving(remoteHost: String) async -> LinkType {
         let trimmed = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        if numericIPv4(trimmed) == nil, ResolutionCache.shared.cached(trimmed) == nil {
+        if NumericAddress(trimmed) == nil, ResolutionCache.shared.cached(trimmed) == nil {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    _ = ResolutionCache.shared.resolveNow(trimmed)
+                    ResolutionCache.shared.resolveNow(trimmed)
                     continuation.resume()
                 }
             }
         }
         return classifyPathInUse(remoteHost: trimmed, interfaceName: nil)
+    }
+
+    /// Label for an outgoing connection that is already established: the route to the address it really connected to
+    /// (IPv4 or IPv6), so a name with several addresses is not judged by one the connection did not use.
+    static func classifyConnectedPath(remoteHost: String, connectedAddress: String?) async -> LinkType {
+        if isLoopbackHost(remoteHost) { return .loopback }
+        guard let connectedAddress, let address = NumericAddress(connectedAddress) else {
+            return await classifyPathResolving(remoteHost: remoteHost)
+        }
+        return choosePathLink(
+            route: KernelPathLookup.routeLink(for: [address]),
+            thunderboltHasCarrier: isLinkCarrierActive(.thunderbolt)
+        )
+    }
+
+    /// "localhost" or a numeric loopback address.
+    static func isLoopbackHost(_ host: String) -> Bool {
+        host.lowercased() == "localhost" || NumericAddress(host)?.isLoopback == true
     }
 
     /// Numeric IPv4 without any interface scope suffix ("a.b.c.d%en5" -> "a.b.c.d"), or nil if not a numeric IPv4.
@@ -128,28 +140,18 @@ public enum InterfaceClassifier {
         return inet_pton(AF_INET, bare, &probe) == 1 ? bare : nil
     }
 
-    /// Single production decision for the path in use:
-    /// route first; otherwise an unambiguous subnet match (only when the route is unknown); otherwise unknown.
-    /// Never uses interface-list order or Thunderbolt/Ethernet/Wi-Fi preference ranking.
-    /// A Thunderbolt answer without Thunderbolt carrier is a stale route, so the path is unknown.
+    /// Single production decision for the outgoing path: the kernel route, or unknown.
+    /// Subnet matches are accepted only so callers can show they were ignored: sharing a subnet does not prove
+    /// which interface carries the traffic, even when every match agrees. Interface order and preference ranking
+    /// are never used. A Thunderbolt answer without Thunderbolt carrier is a stale route, so the path is unknown.
     public static func choosePathLink(
         route: LinkType?,
-        subnetMatches: [LinkType],
+        subnetMatches: [LinkType] = [],
         thunderboltHasCarrier: Bool = true
     ) -> LinkType {
-        let link = choosePathLinkIgnoringCarrier(route: route, subnetMatches: subnetMatches)
-        return (link == .thunderbolt && !thunderboltHasCarrier) ? .unknown : link
-    }
-
-    private static func choosePathLinkIgnoringCarrier(route: LinkType?, subnetMatches: [LinkType]) -> LinkType {
-        if let route, route != .unknown, route != .loopback {
-            return route
-        }
-        if route == .loopback { return .loopback }
-        if let agreed = unambiguousLink(fromSubnetMatches: subnetMatches) {
-            return agreed
-        }
-        return .unknown
+        _ = subnetMatches
+        guard let route else { return .unknown }
+        return (route == .thunderbolt && !thunderboltHasCarrier) ? .unknown : route
     }
 
     /// True when at least one up, running local interface of this link type exists.
@@ -218,7 +220,7 @@ public enum InterfaceClassifier {
 
     /// Chooses the replacement link for a peer whose Thunderbolt path is gone, without guessing by preference order.
     /// Order: link observed on the live authenticated connection, then the kernel route to the (resolved) peer address.
-    /// Only if neither is known and exactly one non-Thunderbolt link has carrier is that single remaining link used.
+    /// The links that still have carrier (carrierLinks) are never evidence of the path, even if only one remains.
     /// Returns nil when the real path cannot be determined (never picks Ethernet merely because it ranks above Wi-Fi).
     public static func fallbackLinkForPeer(
         host: String,
@@ -233,8 +235,8 @@ public enum InterfaceClassifier {
         if let o = usable(observedLink) { return o }
         let route = routeLink ?? { h in cachedRouteLinkType(forRemoteHost: h) }
         if let r = usable(route(host)) { return r }
-        let carriers = (carrierLinks ?? carrierActiveLinks()).filter { $0 != .thunderbolt && $0 != .loopback && $0 != .unknown }
-        return carriers.count == 1 ? carriers[0] : nil
+        _ = carrierLinks
+        return nil
     }
 
     /// Link types that currently have active link status, excluding loopback.
@@ -248,59 +250,9 @@ public enum InterfaceClassifier {
         return result.sorted { priority($0) < priority($1) }
     }
 
-    /// Interface the kernel routes traffic to for a numeric remote IPv4 (longest prefix match in NET_RT_DUMP).
-    public static func routeInterfaceName(forRemoteIPv4 host: String) -> String? {
-        var target = in_addr()
-        guard inet_pton(AF_INET, host, &target) == 1 else { return nil }
-        let targetVal = UInt32(bigEndian: target.s_addr)
-        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0]
-        var len = 0
-        guard sysctl(&mib, 6, nil, &len, nil, 0) == 0, len > 0 else { return nil }
-        var buf = [UInt8](repeating: 0, count: len)
-        let rc = buf.withUnsafeMutableBytes { sysctl(&mib, 6, $0.baseAddress, &len, nil, 0) }
-        guard rc == 0 else { return nil }
-        var bestPrefix = -1
-        var bestIndex: UInt16?
-        buf.withUnsafeBytes { raw in
-            var off = 0
-            while off + MemoryLayout<rt_msghdr>.size <= len {
-                let hdr = raw.loadUnaligned(fromByteOffset: off, as: rt_msghdr.self)
-                let msglen = Int(hdr.rtm_msglen)
-                if msglen <= 0 { break }
-                defer { off += msglen }
-                let addrs = hdr.rtm_addrs
-                guard (addrs & RTA_DST) != 0 else { continue }
-                var saOff = off + MemoryLayout<rt_msghdr>.size
-                func nextSA(_ o: Int) -> Int {
-                    let l = Int(raw.load(fromByteOffset: o, as: UInt8.self))
-                    return o + (l == 0 ? 4 : ((l + 3) & ~3))
-                }
-                guard saOff + 8 <= len else { continue }
-                let fam = raw.load(fromByteOffset: saOff + 1, as: UInt8.self)
-                guard fam == UInt8(AF_INET) else { continue }
-                let dst = UInt32(bigEndian: raw.loadUnaligned(fromByteOffset: saOff + 4, as: UInt32.self))
-                var maskVal: UInt32 = 0
-                var cursor = nextSA(saOff)
-                if (addrs & RTA_GATEWAY) != 0 { cursor = nextSA(cursor) }
-                if (addrs & RTA_NETMASK) != 0, cursor < len {
-                    let l = Int(raw.load(fromByteOffset: cursor, as: UInt8.self))
-                    if l >= 8 { maskVal = UInt32(bigEndian: raw.loadUnaligned(fromByteOffset: cursor + 4, as: UInt32.self)) }
-                }
-                let isHost = (hdr.rtm_flags & RTF_HOST) != 0
-                let effectiveMask: UInt32 = isHost ? 0xFFFF_FFFF : maskVal
-                if (targetVal & effectiveMask) == (dst & effectiveMask) {
-                    let prefix = effectiveMask.nonzeroBitCount
-                    if prefix > bestPrefix {
-                        bestPrefix = prefix
-                        bestIndex = hdr.rtm_index
-                    }
-                }
-            }
-        }
-        guard let idx = bestIndex else { return nil }
-        var name = [CChar](repeating: 0, count: Int(IFNAMSIZ) + 1)
-        guard if_indextoname(UInt32(idx), &name) != nil else { return nil }
-        return String(cString: name)
+    /// Interface the kernel routes traffic to for a numeric remote IPv4 or IPv6 address.
+    public static func routeInterfaceName(forRemoteAddress host: String) -> String? {
+        NumericAddress(host).flatMap(KernelPathLookup.routeInterfaceName)
     }
 
     /// Resolves a numeric IPv4 or a hostname (including Bonjour "<name>.local") to the IPv4 address used to reach it.
@@ -341,28 +293,29 @@ public enum InterfaceClassifier {
     /// Resolves a numeric IPv4 or a hostname (including Bonjour "<name>.local") to the IPv4 address used to reach it.
     /// Numeric input is returned unchanged. Loopback answers are skipped when a non-loopback IPv4 exists
     /// (a Mac's own ".local" name commonly resolves to 127.0.0.1 before its LAN address).
-    /// This may block on name resolution; UI paths must use cachedResolvedIPv4 instead.
+    /// This may block on name resolution. Path decisions use KernelPathLookup.resolveAddresses, which covers IPv6 too.
     public static func resolveIPv4(_ host: String) -> String? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let numeric = numericIPv4(trimmed) { return numeric }
-        if trimmed.contains(":") { return nil } // IPv6 literal: route lookup handles IPv4 only
+        if trimmed.contains(":") { return nil }
         return preferredResolvedIPv4(resolveAllIPv4Blocking(trimmed))
     }
 
-    /// Thread-safe cache of hostname -> resolved IPv4. Misses trigger a background resolve so callers never block.
+    /// Thread-safe cache of hostname -> resolved addresses. Misses trigger a background resolve so callers never block.
     final class ResolutionCache: @unchecked Sendable {
         static let shared = ResolutionCache()
         private let lock = NSLock()
-        private var entries: [String: (ip: String?, at: Date)] = [:]
+        private var entries: [String: (addresses: [NumericAddress], at: Date)] = [:]
         private var inFlight: Set<String> = []
         private let queue = DispatchQueue(label: "hivedeck.resolution", qos: .utility)
         let ttl: TimeInterval = 20
 
-        func cached(_ host: String) -> String?? {
+        /// nil when not resolved recently; empty when the name does not resolve.
+        func cached(_ host: String) -> [NumericAddress]? {
             lock.lock(); defer { lock.unlock() }
             guard let e = entries[host], Date().timeIntervalSince(e.at) < ttl else { return nil }
-            return .some(e.ip)
+            return e.addresses
         }
 
         func refreshInBackground(_ host: String) {
@@ -371,47 +324,48 @@ public enum InterfaceClassifier {
             inFlight.insert(host)
             lock.unlock()
             queue.async {
-                let ip = InterfaceClassifier.resolveIPv4(host)
+                self.resolveNow(host)
                 self.lock.lock()
-                self.entries[host] = (ip, Date())
                 self.inFlight.remove(host)
                 self.lock.unlock()
             }
         }
 
         /// Synchronously resolves and stores (for tests and background callers).
-        func resolveNow(_ host: String) -> String? {
-            let ip = InterfaceClassifier.resolveIPv4(host)
-            lock.lock(); entries[host] = (ip, Date()); lock.unlock()
-            return ip
+        @discardableResult
+        func resolveNow(_ host: String) -> [NumericAddress] {
+            let addresses = KernelPathLookup.resolveAddresses(host)
+            lock.lock(); entries[host] = (addresses, Date()); lock.unlock()
+            return addresses
         }
     }
 
-    /// Non-blocking resolution: numeric IPv4 returned directly; hostnames served from cache, with a background refresh on miss/expiry.
-    public static func cachedResolvedIPv4(_ host: String) -> String? {
+    /// Non-blocking resolution: numeric addresses returned directly; hostnames served from cache, with a background
+    /// refresh on miss/expiry. nil means not resolved yet; empty means the name does not resolve.
+    static func cachedAddresses(_ host: String) -> [NumericAddress]? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let numeric = numericIPv4(trimmed) { return numeric }
+        if let numeric = NumericAddress(trimmed) { return [numeric] }
         if let hit = ResolutionCache.shared.cached(trimmed) { return hit }
         ResolutionCache.shared.refreshInBackground(trimmed)
         return nil
     }
 
-    /// Route lookup for a peer host using only cached resolution (safe on the main thread).
-    public static func cachedRouteLinkType(forRemoteHost host: String) -> LinkType? {
-        guard let ipv4 = cachedResolvedIPv4(host), !isLoopbackIPv4(ipv4) else { return nil }
-        guard let name = routeInterfaceName(forRemoteIPv4: ipv4) else { return nil }
-        let kind = classify(interfaceName: name)
-        return (kind == .unknown || kind == .loopback) ? nil : kind
+    /// False while a hostname is still being resolved in the background, so "no route yet" is not read as "no route".
+    public static func isResolutionSettled(forRemoteHost host: String) -> Bool {
+        cachedAddresses(host) != nil
     }
 
-    /// Link type of the interface that can actually reach a peer host, if determinable.
-    /// Hostnames (e.g. Bonjour "<name>.local") are resolved to the IPv4 address actually used before the route lookup.
+    /// Route lookup for a peer host using only cached resolution (safe on the main thread).
+    /// nil when undetermined, including when the host's addresses are routed through different links.
+    public static func cachedRouteLinkType(forRemoteHost host: String) -> LinkType? {
+        cachedAddresses(host).flatMap { KernelPathLookup.routeLink(for: $0) }
+    }
+
+    /// Link type of the interface that can actually reach a peer host, if determinable. May block on resolution.
     public static func routeLinkType(forRemoteHost host: String) -> LinkType? {
-        guard let ipv4 = resolveIPv4(host), !isLoopbackIPv4(ipv4) else { return nil }
-        ResolutionCache.shared.resolveNow(host)
-        guard let name = routeInterfaceName(forRemoteIPv4: ipv4) else { return nil }
-        let kind = classify(interfaceName: name)
-        return (kind == .unknown || kind == .loopback) ? nil : kind
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if NumericAddress(trimmed) == nil { ResolutionCache.shared.resolveNow(trimmed) }
+        return cachedRouteLinkType(forRemoteHost: trimmed)
     }
 
     /// Best remaining non-loopback link when a preferred interface is gone (Ethernet before Wi-Fi).
@@ -491,11 +445,10 @@ public enum InterfaceClassifier {
         return result
     }
 
-    /// Interface carrying traffic to a remote host: the kernel route for the resolved remote IPv4.
+    /// Interface carrying traffic to a remote host: the kernel route for its resolved address.
     /// Uses cached resolution only (safe on the main thread). Returns nil when it cannot be determined.
     public static func carryingInterfaceLink(forRemoteHost host: String) -> LinkType? {
-        let lower = host.lowercased()
-        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" { return .loopback }
+        if isLoopbackHost(host) { return .loopback }
         return cachedRouteLinkType(forRemoteHost: host)
     }
 
