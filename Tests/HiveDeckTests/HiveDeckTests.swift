@@ -1113,7 +1113,13 @@ struct HiveDeckTestSuite {
         #expect(vm.availableLinks == [.thunderbolt])
 
         // Thunderbolt interface on this Mac is gone; Wi-Fi remains.
-        vm.reconcileLocalInterfaceState(thunderboltUp: false, fallbackLink: .wifi)
+        // Injected: carrier loss, and first no route at all: nothing is inferred from the links left on this Mac.
+        vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in nil }, routeLink: { _ in nil })
+        #expect(vm.plan.nodes.allSatisfy { $0.linkType == .unknown })
+        #expect(vm.availableLinks == [.unknown])
+
+        // Injected: the connections to both peers are then confirmed on Wi-Fi.
+        vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in .wifi }, routeLink: { _ in nil })
 
         for peer in vm.plan.nodes.filter({ !$0.isLocal }) {
             #expect(peer.linkType == .wifi)
@@ -1127,7 +1133,7 @@ struct HiveDeckTestSuite {
         // Thunderbolt still up: nothing is relabeled.
         let (vm2, dir2) = makePass9ViewModel("p9-keep")
         defer { try? FileManager.default.removeItem(at: dir2) }
-        vm2.reconcileLocalInterfaceState(thunderboltUp: true, fallbackLink: .wifi)
+        vm2.reconcileLocalInterfaceState(thunderboltUp: true)
         #expect(vm2.availableLinks == [.thunderbolt])
     }
 
@@ -1137,7 +1143,7 @@ struct HiveDeckTestSuite {
         let (vm, dir) = makePass9ViewModel("p9-log")
         defer { try? FileManager.default.removeItem(at: dir) }
         for _ in 0..<6 {
-            vm.reconcileLocalInterfaceState(thunderboltUp: false, fallbackLink: .wifi)
+            vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in .wifi }, routeLink: { _ in nil }) // injected
         }
         // Same observation arriving again from the connection path must not duplicate the line.
         vm.applyPeerPathInUse(peerID: "peer-p9-b", host: "peer-p9-b.invalid", port: 47821, linkType: .wifi)
@@ -1219,7 +1225,6 @@ struct HiveDeckTestSuite {
         for _ in 0..<4 {
             vm.reconcileLocalInterfaceState(
                 thunderboltUp: InterfaceClassifier.carrierActive(flagsUpAndRunning: true, linkStateActive: false),
-                fallbackLink: .ethernet,
                 observedLink: { _ in nil },
                 routeLink: { routes[$0] }
             )
@@ -1241,21 +1246,6 @@ struct HiveDeckTestSuite {
         // Hostname resolution path exists and leaves numeric input unchanged.
         #expect(InterfaceClassifier.resolveIPv4("127.0.0.1") == "127.0.0.1")
 
-        // Ambiguous remaining carriers (Ethernet and Wi-Fi) with no observation and unresolvable route: no guess.
-        #expect(InterfaceClassifier.fallbackLinkForPeer(
-            host: "peer-node-b.local",
-            observedLink: nil,
-            routeLink: { _ in nil },
-            carrierLinks: [.ethernet, .wifi]
-        ) == nil)
-        // Live Wi-Fi observation wins even though Ethernet has carrier.
-        #expect(InterfaceClassifier.fallbackLinkForPeer(
-            host: "peer-node-b.local",
-            observedLink: .wifi,
-            routeLink: { _ in .ethernet },
-            carrierLinks: [.ethernet, .wifi]
-        ) == .wifi)
-
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("hivedeck-p11-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -1267,11 +1257,18 @@ struct HiveDeckTestSuite {
             linkGoodputGbps: 20.0, computeRole: .shardedWorker, lifecycleState: .active, isLocal: false
         ))
 
+        // No observation and no route: no guess from the links that still have carrier.
+        vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in nil }, routeLink: { _ in nil })
+        #expect(vm.plan.nodes.first(where: { $0.id == "peer-p11-b" })!.linkType == .unknown)
+        // A live Wi-Fi observation wins over an Ethernet route.
+        vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in .wifi }, routeLink: { _ in .ethernet })
+        #expect(vm.plan.nodes.first(where: { $0.id == "peer-p11-b" })!.linkType == .wifi)
+        if let idx = vm.plan.nodes.firstIndex(where: { $0.id == "peer-p11-b" }) { vm.plan.nodes[idx].linkType = .thunderbolt }
+
         // Thunderbolt carrier lost; Ethernet has carrier. The live connection to the .local peer is observed on Wi-Fi.
         // No route is injected: the default route lookup is used (and cannot resolve this name).
         vm.reconcileLocalInterfaceState(
             thunderboltUp: false,
-            fallbackLink: nil,
             observedLink: { _ in .wifi },
             routeLink: nil
         )
@@ -1284,7 +1281,6 @@ struct HiveDeckTestSuite {
         }
         vm.reconcileLocalInterfaceState(
             thunderboltUp: false,
-            fallbackLink: .ethernet,
             observedLink: { _ in .wifi },
             routeLink: nil
         )
@@ -1346,7 +1342,6 @@ struct HiveDeckTestSuite {
         // Real: Ethernet carrier is present on this build host; Thunderbolt treated as lost.
         vm.reconcileLocalInterfaceState(
             thunderboltUp: false,
-            fallbackLink: .ethernet,
             observedLink: { _ in nil },
             routeLink: { host in host.hasSuffix(".local") ? .wifi : nil }
         )
@@ -1356,7 +1351,6 @@ struct HiveDeckTestSuite {
         if let idx = vm.plan.nodes.firstIndex(where: { $0.id == "peer-p11b" }) { vm.plan.nodes[idx].linkType = .ethernet }
         vm.reconcileLocalInterfaceState(
             thunderboltUp: false,
-            fallbackLink: .ethernet,
             observedLink: { _ in .wifi },
             routeLink: { _ in nil }
         )
@@ -1569,14 +1563,14 @@ struct HiveDeckTestSuite {
         // Injected: carrier state, observations, and route. Neither a sole remaining link nor a stale
         // Thunderbolt observation may fill in the unknown label.
         for up in [true, false] {
-            vm.reconcileLocalInterfaceState(thunderboltUp: up, fallbackLink: .ethernet, observedLink: { _ in nil }, routeLink: { _ in nil })
+            vm.reconcileLocalInterfaceState(thunderboltUp: up, observedLink: { _ in nil }, routeLink: { _ in nil })
             #expect(label() == .unknown)
         }
-        vm.reconcileLocalInterfaceState(thunderboltUp: false, fallbackLink: nil, observedLink: { _ in .thunderbolt }, routeLink: { _ in nil })
+        vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in .thunderbolt }, routeLink: { _ in nil })
         #expect(label() == .unknown)
 
         // Injected Wi-Fi observation, with Thunderbolt still up on this Mac.
-        vm.reconcileLocalInterfaceState(thunderboltUp: true, fallbackLink: nil, observedLink: { _ in .wifi }, routeLink: { _ in nil })
+        vm.reconcileLocalInterfaceState(thunderboltUp: true, observedLink: { _ in .wifi }, routeLink: { _ in nil })
         #expect(label() == .wifi)
         #expect(vm.eventFeed.contains { $0.message == "Node-B path identified · WI-FI" })
         #expect(!vm.eventFeed.contains { $0.message.contains("UNKNOWN") })
@@ -1663,10 +1657,7 @@ struct HiveDeckTestSuite {
     func testStaleThunderboltDoesNotInferRemainingLink() throws {
         let (vm, dir) = makePass14ViewModel([pass14Peer("p14-stale", .thunderbolt)])
         defer { try? FileManager.default.removeItem(at: dir) }
-        // Injected: carrier lists, Thunderbolt carrier loss, no observation, no route.
-        #expect(InterfaceClassifier.fallbackLinkForPeer(
-            host: "p14-stale.invalid", observedLink: nil, routeLink: { _ in nil }, carrierLinks: [.ethernet]
-        ) == nil)
+        // Injected: Thunderbolt carrier loss, no observation, no route.
         #expect(PeerDiscoveryService.outboundPathDecision(routed: .thunderbolt, thunderboltHasCarrier: false) == (.unknown, false))
         // Real: whichever links have carrier on this Mac are left in place and must not become the label.
         for _ in 0..<3 {
@@ -1691,8 +1682,10 @@ struct HiveDeckTestSuite {
                 linkType: link, computeRole: .standby, lifecycleState: .active, isLocal: false
             )
         }
-        // Injected: an earlier Thunderbolt observation, and the undetermined host name. Real: the TLS exchange.
-        joiner.recordLiveObservedLink(nodeID: "p14-sync-host", link: .thunderbolt, outgoing: true)
+        // Injected: earlier evidence naming an unassigned local address, and the undetermined host name. Real: the TLS exchange.
+        #expect(joiner.noteIncomingPath(
+            nodeID: "p14-sync-host", local: "192.0.2.10", remote: "192.0.2.99", arrival: { _, _ in .thunderbolt }
+        ) == .thunderbolt)
         joiner.registerPeerEndpoint(KnownPeerEndpoint(
             nodeID: "p14-sync-host", host: Self.undeterminedHost, port: port,
             psk: paired.clusterPSK, tlsFingerprint: host.identity.tlsFingerprint
@@ -1726,7 +1719,7 @@ struct HiveDeckTestSuite {
             received.node = node
             return nil
         }
-        vm.discovery.recordLiveObservedLink(nodeID: "p14-again", link: .ethernet, outgoing: true)
+        vm.discovery.noteOutgoingPath(nodeID: "p14-again", target: "192.0.2.1")
         let (port, session) = try await vm.discovery.startHosting(port: 0, advertiseBonjour: false)
         defer { vm.discovery.stopHosting() }
         _ = try await makePass13Service("p14-again").pairWithHost(host: "localhost", port: port, code: session.code)
@@ -1788,16 +1781,19 @@ struct HiveDeckTestSuite {
         }
     }
 
-    @Test("Pass 14: an incoming observation does not override a recent outgoing one")
+    @Test("Pass 14: an incoming observation overrides an outgoing one only when the current route no longer confirms it")
     func testOutgoingObservationKeepsLabelWhenPathsDiffer() {
-        // Injected observations.
+        // Injected: route and arrival answers. The decision is the production one.
         let service = makePass13Service("p14-asym")
-        #expect(service.recordLiveObservedLink(nodeID: "x", link: .wifi, outgoing: false))
-        #expect(service.recordLiveObservedLink(nodeID: "x", link: .ethernet, outgoing: true))
-        #expect(!service.recordLiveObservedLink(nodeID: "x", link: .wifi, outgoing: false))
-        #expect(service.recordLiveObservedLink(nodeID: "x", link: .ethernet, outgoing: false))
-        #expect(service.liveObservedLink(for: "x") == .ethernet)
-        #expect(!service.recordLiveObservedLink(nodeID: "x", link: .unknown, outgoing: true))
+        func arrive(_ link: LinkType, route: LinkType) -> LinkType? {
+            service.noteIncomingPath(
+                nodeID: "x", local: "192.0.2.11", remote: "192.0.2.99", route: { _ in route }, arrival: { _, _ in link }
+            )
+        }
+        #expect(arrive(.wifi, route: .unknown) == .wifi)
+        service.noteOutgoingPath(nodeID: "x", target: "192.0.2.99")
+        #expect(arrive(.wifi, route: .ethernet) == nil) // the route, looked up now, confirms Ethernet
+        #expect(arrive(.wifi, route: .unknown) == .wifi) // it no longer does: no 15 s hold
     }
 
     @Test("Pass 14: no route means unknown, and disagreeing routes mean unknown")
@@ -1843,5 +1839,201 @@ struct HiveDeckTestSuite {
                 remoteHost: "peer.invalid", connectedAddress: "fe80::1234:5678%" + item.name
             ) == InterfaceClassifier.classify(interfaceName: item.name))
         }
+    }
+
+    // MARK: - Pass 15: labels follow what is confirmed now
+
+    /// A real address of this Mac on an identified interface with carrier, if it has one.
+    private func realLocalAddress() -> (address: String, link: LinkType)? {
+        for item in KernelPathLookup.localAddresses() where !item.address.isLoopback && !item.address.isIPv6 {
+            let text = item.address.bytes.map(String.init).joined(separator: ".")
+            let link = PeerPathEvidence.currentArrival(text, "192.0.2.99")
+            if link != .unknown && link != .loopback { return (text, link) }
+        }
+        return nil
+    }
+
+    @Test("Pass 15: a peer link is re-evaluated each time, so a lost route or old arrival is unknown")
+    func testPeerLinkIsEvaluatedNow() {
+        // Injected: clock, route answers and arrival answers. The rule is the production one.
+        let start = Date(timeIntervalSince1970: 1_000)
+        let outgoing = PeerPathEvidence(source: .outgoing(target: "192.0.2.99"), at: start)
+        #expect(outgoing.link(now: start, route: { _ in .ethernet }) == .ethernet)
+        #expect(outgoing.link(now: start.addingTimeInterval(1), route: { _ in .wifi }) == .wifi)
+        #expect(outgoing.link(now: start.addingTimeInterval(1), route: { _ in .unknown }) == .unknown)
+        #expect(outgoing.link(now: start, route: { _ in .loopback }) == .unknown)
+
+        let incoming = PeerPathEvidence(source: .incoming(local: "192.0.2.11", remote: "192.0.2.99"), at: start)
+        #expect(incoming.link(now: start.addingTimeInterval(3), route: { _ in .ethernet }, arrival: { _, _ in .wifi }) == .wifi)
+        #expect(incoming.link(now: start.addingTimeInterval(3), arrival: { _, _ in .unknown }) == .unknown)
+        #expect(incoming.link(
+            now: start.addingTimeInterval(PeerPathEvidence.incomingLifetime), route: { _ in .ethernet }, arrival: { _, _ in .wifi }
+        ) == .unknown)
+    }
+
+    @Test("Pass 15: newer disagreeing evidence replaces the label at once")
+    func testNewerDisagreeingEvidenceReplacesOlder() {
+        // Injected: route and arrival answers; the evidence store and rules are the production ones.
+        let service = makePass13Service("p15-newest")
+        func arrive(_ link: LinkType, route: LinkType = .ethernet) -> LinkType? {
+            service.noteIncomingPath(
+                nodeID: "x", local: "192.0.2.11", remote: "192.0.2.99", route: { _ in route }, arrival: { _, _ in link }
+            )
+        }
+        #expect(service.currentPathLink(for: "x") == nil)
+        #expect(arrive(.wifi) == .wifi)
+        #expect(arrive(.ethernet) == .ethernet)
+        // An outgoing connection that worked, whose route confirms Ethernet now, is the path in use.
+        service.noteOutgoingPath(nodeID: "x", target: "192.0.2.99")
+        #expect(arrive(.wifi) == nil)
+        // Once it stops answering, an arrival takes over although the route entry still exists.
+        service.noteOutgoingFailure(nodeID: "x")
+        #expect(arrive(.wifi) == .wifi)
+        // A newer arrival on an unidentified interface leaves no older label behind.
+        #expect(arrive(.unknown) == nil)
+        #expect(service.currentPathLink(for: "x") == .unknown)
+        #expect(service.liveObservedLink(for: "x") == nil)
+    }
+
+    @Test("Pass 15: an unknown outgoing path is not filled by a recent arrival")
+    func testUnknownOutgoingNotFilledByRecentArrival() async throws {
+        // Real: this Mac's own address and interface table for the arrival, the TLS pairing and sync.
+        // Injected: the arrival event itself (no second Mac), and the host name whose path cannot be identified.
+        let host = makePass13Service("p15-sync-host")
+        let joiner = makePass13Service("p15-sync-joiner")
+        let (port, session) = try await host.startHosting(port: 0, advertiseBonjour: false)
+        defer { host.stopHosting() }
+        let paired = try await joiner.pairWithHost(host: "localhost", port: port, code: session.code)
+        let own = try #require(realLocalAddress())
+        #expect(joiner.noteIncomingPath(nodeID: "p15-sync-host", local: own.address, remote: "192.0.2.99") == own.link)
+        #expect(joiner.currentPathLink(for: "p15-sync-host") == own.link)
+
+        joiner.registerPeerEndpoint(KnownPeerEndpoint(
+            nodeID: "p15-sync-host", host: Self.undeterminedHost, port: port,
+            psk: paired.clusterPSK, tlsFingerprint: host.identity.tlsFingerprint
+        ))
+        await joiner.broadcastRosterAndTelemetry(ClusterRosterSnapshot(
+            clusterID: "p15", epoch: 1, modelID: "", estimatedModelGB: 0.25, distributionMode: .singleNode, members: []
+        ))
+        #expect(joiner.activeLink(for: "p15-sync-host") == .unknown)
+        #expect(joiner.currentPathLink(for: "p15-sync-host") == .unknown)
+    }
+
+    @Test("Pass 15: an online peer label follows current evidence with Thunderbolt up, and clears when unconfirmed")
+    @MainActor
+    func testPeerLabelFollowsEvidenceAndClears() {
+        let (vm, dir) = makePass14ViewModel([pass14Peer("p15-live", .thunderbolt)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func label() -> LinkType? { vm.plan.nodes.first(where: { $0.id == "p15-live" })?.linkType }
+        // Injected: Thunderbolt carrier, evidence answers, routes.
+        let steps: [(up: Bool, evidence: LinkType, route: LinkType?, shown: LinkType)] = [
+            (true, .ethernet, .thunderbolt, .ethernet), (true, .unknown, .ethernet, .unknown),
+            (true, .thunderbolt, nil, .thunderbolt), (false, .unknown, .ethernet, .unknown), (false, .wifi, nil, .wifi)
+        ]
+        for step in steps {
+            vm.reconcileLocalInterfaceState(thunderboltUp: step.up, observedLink: { _ in step.evidence }, routeLink: { _ in step.route })
+            #expect(label() == step.shown)
+            #expect(vm.availableLinks == [step.shown])
+        }
+        // Alternating between known and unknown changes the label every time but is not logged over and over.
+        for _ in 0..<5 {
+            for evidence in [LinkType.unknown, .wifi] {
+                vm.reconcileLocalInterfaceState(thunderboltUp: true, observedLink: { _ in evidence }, routeLink: { _ in nil })
+                #expect(label() == evidence)
+            }
+        }
+        #expect(vm.eventFeed.filter { $0.message == "Node-B path identified · WI-FI" }.count == 1)
+        #expect(vm.eventFeed.filter { $0.message.contains("WI-FI path no longer confirmed") }.count == 1)
+    }
+
+    @Test("Pass 15: callers cannot supply a replacement link, and none is inferred")
+    @MainActor
+    func testReconcileHasNoReplacementLink() throws {
+        let (vm, dir) = makePass14ViewModel([pass14Peer("p15-none", .thunderbolt)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Compile-time: the complete parameter list. Real: whichever links have carrier on this Mac.
+        // Injected: Thunderbolt carrier loss, no evidence, no route.
+        let reconcile: (Bool, ((String) -> LinkType?)?, ((String) -> LinkType?)?) -> Void = vm.reconcileLocalInterfaceState
+        reconcile(false, { _ in nil }, { _ in nil })
+        #expect(vm.plan.nodes.allSatisfy { $0.linkType == .unknown })
+        // Source check: the helpers that ranked or guessed links are gone.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for file in ["HiveDeckUI/SwarmViewModel.swift", "HiveDeckDiscovery/InterfaceClassifier.swift", "HiveDeckDiscovery/PeerDiscoveryService.swift"] {
+            let src = try String(contentsOf: root.appendingPathComponent("Sources/" + file), encoding: .utf8)
+            for name in ["fallbackLink", "preferredLinkType", "carrierActiveLinks", "bestAvailableLink"] {
+                #expect(!src.contains(name), "\(file) \(name)")
+            }
+        }
+    }
+
+    @Test("Pass 15: this Mac's own label and the header show the link in use, or unknown")
+    @MainActor
+    func testLocalLabelAndHeaderShowLinkInUse() throws {
+        let (vm, dir) = makePass14ViewModel([pass14Peer("p15-b", .thunderbolt), pass14Peer("p15-c", .thunderbolt)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func own() -> LinkType { vm.plan.nodes.first(where: { $0.isLocal })!.linkType }
+        // Injected: Thunderbolt carrier, evidence and routes. The default route is Ethernet throughout.
+        let ethernetDefault: (String) -> LinkType? = { $0 == "0.0.0.0" ? .ethernet : nil }
+        func tick(_ up: Bool, _ b: LinkType, _ c: LinkType) {
+            vm.reconcileLocalInterfaceState(thunderboltUp: up, observedLink: { $0 == "p15-b" ? b : c }, routeLink: ethernetDefault)
+        }
+        tick(true, .thunderbolt, .thunderbolt)
+        #expect(own() == .thunderbolt && vm.availableLinks == [.thunderbolt])
+        // Thunderbolt lost and no peer path confirmed: not the remaining Ethernet link.
+        tick(false, .unknown, .unknown)
+        #expect(own() == .unknown && vm.availableLinks == [.unknown])
+        tick(false, .wifi, .unknown)
+        #expect(own() == .wifi && vm.availableLinks == [.wifi])
+        // Peers on several links: the default route decides only if a peer really uses it.
+        tick(false, .wifi, .ethernet)
+        #expect(own() == .ethernet)
+        tick(true, .wifi, .thunderbolt)
+        #expect(own() == .unknown)
+
+        // Offline peers keep no link and do not feed the header; this Mac is then on its default route.
+        for idx in vm.plan.nodes.indices where !vm.plan.nodes[idx].isLocal { vm.plan.nodes[idx].lifecycleState = .offline }
+        tick(false, .thunderbolt, .thunderbolt)
+        #expect(vm.plan.nodes.filter { !$0.isLocal }.allSatisfy { $0.linkType == .unknown })
+        #expect(own() == .ethernet && vm.availableLinks == [.ethernet])
+        // No default route, or a default route over Thunderbolt without carrier: unknown.
+        for route in [LinkType?.none, .thunderbolt] {
+            vm.reconcileLocalInterfaceState(thunderboltUp: false, observedLink: { _ in nil }, routeLink: { _ in route })
+            #expect(own() == .unknown && vm.availableLinks == [.unknown])
+        }
+    }
+
+    @Test("Pass 15: with no peer online, this Mac's label is its real default route")
+    @MainActor
+    func testSoloLocalLabelMatchesRealDefaultRoute() throws {
+        // Real, read-only: the kernel's default routes against /sbin/route. Not a Wi-Fi proof.
+        func link(_ destination: String) throws -> LinkType? {
+            guard let name = try systemRouteInterface(destination) else { return nil }
+            let link = InterfaceClassifier.classify(interfaceName: name)
+            return link == .unknown || link == .loopback || !InterfaceClassifier.isLinkCarrierActive(link) ? nil : link
+        }
+        let expected = try link("0.0.0.0") ?? link("::") ?? .unknown
+        #expect(InterfaceClassifier.localLink(onlinePeerLinks: []) == expected)
+        let (vm, dir) = makePass14ViewModel([])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(vm.plan.nodes.first(where: { $0.isLocal })?.linkType == expected)
+        vm.reconcileLocalInterfaceState()
+        #expect(vm.availableLinks == [expected])
+    }
+
+    @Test("Pass 15: a roster from another Mac does not relabel this Mac")
+    @MainActor
+    func testRosterKeepsThisMacsOwnLink() throws {
+        let (vm, dir) = makePass14ViewModel([])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Injected roster: the sender lists this Mac as reached over Thunderbolt.
+        var seen = try #require(vm.plan.nodes.first(where: { $0.isLocal }))
+        let idx = try #require(vm.plan.nodes.firstIndex(where: { $0.isLocal }))
+        vm.plan.nodes[idx].linkType = .wifi
+        seen.linkType = .thunderbolt
+        let merged = vm.plan.merging(roster: ClusterRosterSnapshot(
+            clusterID: "p15", epoch: vm.plan.revision + 1, modelID: "", estimatedModelGB: 0.25,
+            distributionMode: .pipeline, members: [ClusterRosterMember(from: seen)]
+        ), localNodeID: vm.identity.nodeID)
+        #expect(merged.nodes.first(where: { $0.isLocal })?.linkType == .wifi)
     }
 }

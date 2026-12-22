@@ -80,9 +80,21 @@ public enum InterfaceClassifier {
         return result.sorted { priority($0.linkType) < priority($1.linkType) }
     }
 
-    public static func preferredLinkType() -> LinkType {
-        let active = activeInterfaces().filter { $0.linkType != .loopback }
-        return active.first?.linkType ?? .loopback
+    /// Destinations that ask for the kernel's default IPv4 and IPv6 routes.
+    private static let defaultRouteDestinations = ["0.0.0.0", "::"]
+
+    /// This Mac's own link, from the paths really in use. With peers online it is the link they are confirmed on:
+    /// one shared link, or, when they use several, the one that is also the default route. No confirmed peer link
+    /// means unknown. A solo Mac shows its default route. Links that merely have carrier are never considered.
+    public static func localLink(
+        onlinePeerLinks: [LinkType],
+        routeLink: (String) -> LinkType? = { cachedRouteLinkType(forRemoteHost: $0) }
+    ) -> LinkType {
+        func defaultRoute() -> LinkType? { defaultRouteDestinations.lazy.compactMap(routeLink).first }
+        guard !onlinePeerLinks.isEmpty else { return defaultRoute() ?? .unknown }
+        let confirmed = Set(onlinePeerLinks).subtracting([.unknown])
+        if confirmed.count <= 1 { return confirmed.first ?? .unknown }
+        return defaultRoute().flatMap { confirmed.contains($0) ? $0 : nil } ?? .unknown
     }
 
     /// Link label for the outgoing path to a remote host: the interface the kernel routes to its address, or .unknown.
@@ -218,38 +230,6 @@ public enum InterfaceClassifier {
         return false
     }
 
-    /// Chooses the replacement link for a peer whose Thunderbolt path is gone, without guessing by preference order.
-    /// Order: link observed on the live authenticated connection, then the kernel route to the (resolved) peer address.
-    /// The links that still have carrier (carrierLinks) are never evidence of the path, even if only one remains.
-    /// Returns nil when the real path cannot be determined (never picks Ethernet merely because it ranks above Wi-Fi).
-    public static func fallbackLinkForPeer(
-        host: String,
-        observedLink: LinkType?,
-        routeLink: ((String) -> LinkType?)? = nil,
-        carrierLinks: [LinkType]? = nil
-    ) -> LinkType? {
-        func usable(_ l: LinkType?) -> LinkType? {
-            guard let l, l != .thunderbolt, l != .loopback, l != .unknown else { return nil }
-            return l
-        }
-        if let o = usable(observedLink) { return o }
-        let route = routeLink ?? { h in cachedRouteLinkType(forRemoteHost: h) }
-        if let r = usable(route(host)) { return r }
-        _ = carrierLinks
-        return nil
-    }
-
-    /// Link types that currently have active link status, excluding loopback.
-    public static func carrierActiveLinks() -> [LinkType] {
-        var result: [LinkType] = []
-        for name in allInterfaceNames() {
-            let kind = classify(interfaceName: name)
-            guard kind != .loopback, kind != .unknown else { continue }
-            if linkStateActive(interfaceName: name) == true, !result.contains(kind) { result.append(kind) }
-        }
-        return result.sorted { priority($0) < priority($1) }
-    }
-
     /// Interface the kernel routes traffic to for a numeric remote IPv4 or IPv6 address.
     public static func routeInterfaceName(forRemoteAddress host: String) -> String? {
         NumericAddress(host).flatMap(KernelPathLookup.routeInterfaceName)
@@ -366,14 +346,6 @@ public enum InterfaceClassifier {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if NumericAddress(trimmed) == nil { ResolutionCache.shared.resolveNow(trimmed) }
         return cachedRouteLinkType(forRemoteHost: trimmed)
-    }
-
-    /// Best remaining non-loopback link when a preferred interface is gone (Ethernet before Wi-Fi).
-    public static func bestAvailableLink(excluding excluded: LinkType? = nil) -> LinkType? {
-        let active = activeInterfaces().filter { $0.linkType != .loopback && $0.linkType != excluded }
-        let order: [LinkType] = [.thunderbolt, .ethernet, .wifi]
-        for link in order where active.contains(where: { $0.linkType == link }) { return link }
-        return active.first?.linkType
     }
 
     /// Hint for ordering alternate candidate hosts (unambiguous subnet match only; otherwise .unknown).

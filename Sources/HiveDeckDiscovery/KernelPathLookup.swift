@@ -167,11 +167,12 @@ enum KernelPathLookup {
         return InterfaceClassifier.classify(interfaceName: match.name)
     }
 
-    static func arrivalLink(of connection: NWConnection) -> LinkType {
+    /// Numeric local and remote address of an accepted connection.
+    static func arrivalAddresses(of connection: NWConnection) -> (local: String?, remote: String?) {
         let path = connection.currentPath
-        return arrivalLink(
-            localAddress: NumericAddress.text(of: path?.localEndpoint),
-            remoteAddress: NumericAddress.text(of: path?.remoteEndpoint) ?? NumericAddress.text(of: connection.endpoint)
+        return (
+            NumericAddress.text(of: path?.localEndpoint),
+            NumericAddress.text(of: path?.remoteEndpoint) ?? NumericAddress.text(of: connection.endpoint)
         )
     }
 

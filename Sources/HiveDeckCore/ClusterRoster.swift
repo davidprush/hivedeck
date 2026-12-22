@@ -202,10 +202,10 @@ public extension SwarmPlan {
                     if !node.isLocal && prev.lifecycleState == .offline && node.lifecycleState != .removed {
                         node.lifecycleState = .offline
                     }
-                    // Keep the locally observed link in use (e.g. an Ethernet/Wi-Fi fallback) rather than a
+                    // Keep the locally observed link in use (for peers and for this Mac itself) rather than a
                     // remote snapshot's view of the path.
+                    node.linkType = prev.linkType
                     if !node.isLocal {
-                        node.linkType = prev.linkType
                         if !prev.hostAddress.isEmpty && prev.hostAddress.lowercased() != "localhost" {
                             node.hostAddress = prev.hostAddress
                         }

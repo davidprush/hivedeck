@@ -114,6 +114,7 @@ public final class SwarmViewModel {
     private var offlineAnnouncedPeers: Set<String> = []
     /// Signature of the last ring-heartbeat line appended; unchanged heartbeats are not repeated.
     private var lastHeartbeatSignature: String?
+    private var recentPathNotes: [String: Date] = [:]
     private let fixtureMode: Bool
     private let autoStartNetworking: Bool
 
@@ -240,7 +241,7 @@ public final class SwarmViewModel {
         } else {
             let localInfo = LocalHostDetector.detect()
             let initialSnap = telemetryCollector.sample()
-            let preferredLink = InterfaceClassifier.preferredLinkType()
+            let localLink = InterfaceClassifier.localLink(onlinePeerLinks: [])
             let localNode = SwarmNode(
                 id: id.nodeID,
                 displayName: localInfo.displayName,
@@ -248,9 +249,9 @@ public final class SwarmViewModel {
                 memoryTotalGB: localInfo.memoryTotalGB,
                 hostAddress: "localhost",
                 port: 0,
-                linkType: preferredLink,
+                linkType: localLink,
                 linkRTTMs: 0.2,
-                linkGoodputGbps: InterfaceClassifier.estimatedBandwidthGbps(for: preferredLink),
+                linkGoodputGbps: InterfaceClassifier.estimatedBandwidthGbps(for: localLink),
                 computeRole: .coordinator,
                 resilience: ResilienceFlags(owner: true, doctor: true, witness: true),
                 lifecycleState: .active,
@@ -354,7 +355,8 @@ public final class SwarmViewModel {
     public var availableLinks: [LinkType] {
         // Show the paths actually in use to linked peers (falls back with them); solo Mac shows its own link.
         let remotes = plan.visibleNodes.filter { !$0.isLocal && $0.lifecycleState != .offline }
-        let present = Set((remotes.isEmpty ? plan.visibleNodes : remotes).map(\.linkType))
+        // Offline peers have no path in use, so with none online this Mac's own link is shown.
+        let present = Set((remotes.isEmpty ? plan.visibleNodes.filter(\.isLocal) : remotes).map(\.linkType))
         let ordered: [LinkType] = [.thunderbolt, .ethernet, .wifi]
         let filtered = ordered.filter { present.contains($0) }
         if !filtered.isEmpty { return filtered }
@@ -639,69 +641,57 @@ public final class SwarmViewModel {
         appendFeed(kind: .heartbeat, roleTag: "WITNESS", message: message)
     }
 
-    /// If this Mac's Thunderbolt path has no carrier (bridge status inactive, even when its flags still say
-    /// UP and RUNNING), any peer still labeled THUNDERBOLT cannot be reached over Thunderbolt from here.
-    /// Each such peer is relabeled to the path actually carrying its traffic: the link observed on its
-    /// authenticated connection, otherwise the interface the kernel routes to that peer. If neither is known the
-    /// label becomes unknown; the only other link with carrier is not assumed. fallbackLink is a replacement supplied
-    /// explicitly by the caller (tests); the app never passes one. Peers whose label does not change get no feed line.
+    /// Keeps every displayed link in step with what is confirmed right now. Runs once a second.
+    /// A peer shows the link its newest path evidence confirms, or unknown when that evidence no longer identifies an
+    /// interface. Without evidence, a THUNDERBOLT label is still dropped once Thunderbolt has no carrier (bridge status
+    /// inactive, even when its flags say UP and RUNNING), in favor of the kernel route to the peer or unknown.
+    /// Offline peers have no path. This Mac's own label follows its peers. Nothing is inferred from which links have
+    /// carrier, and callers cannot supply a replacement: the closures only stand in for the live lookups.
+    /// observedLink returns .unknown for evidence that identifies no interface, and nil for no evidence.
     public func reconcileLocalInterfaceState(
         thunderboltUp: Bool = InterfaceClassifier.isLinkCarrierActive(.thunderbolt),
-        fallbackLink: LinkType? = nil,
         observedLink: ((String) -> LinkType?)? = nil,
         routeLink: ((String) -> LinkType?)? = nil
     ) {
-        let observed = observedLink ?? { [discovery] id in discovery.liveObservedLink(for: id) }
-        // A path left unknown at pairing is filled in as soon as a live connection identifies its interface.
-        for peer in plan.nodes where !peer.isLocal && peer.linkType == .unknown
-            && peer.lifecycleState != .removed && peer.lifecycleState != .offline {
-            guard let live = observed(peer.id), live != .unknown, live != .loopback,
-                  live != .thunderbolt || thunderboltUp else { continue }
-            applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: live)
-        }
-        guard !thunderboltUp else { return }
+        let observed = observedLink ?? { [discovery] id in discovery.currentPathLink(for: id) }
         let routed = routeLink ?? { host in InterfaceClassifier.cachedRouteLinkType(forRemoteHost: host) }
-
         func usable(_ l: LinkType?) -> LinkType? {
-            guard let l, l != .thunderbolt, l != .loopback, l != .unknown else { return nil }
+            guard let l, l != .loopback, l != .unknown, l != .thunderbolt || thunderboltUp else { return nil }
             return l
         }
 
-        var localCandidate: LinkType?
-        let remotes = plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline }
-        for peer in remotes {
-            // Stale THUNDERBOLT labels, and earlier fallback labels that disagree with a live observation,
-            // are both corrected to the path actually carrying this peer's traffic.
-            let obs = usable(observed(peer.id))
-            if peer.linkType != .thunderbolt {
-                guard let obs, obs != peer.linkType else { continue }
-                applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: obs)
+        for peer in plan.nodes where !peer.isLocal && peer.lifecycleState != .removed && peer.linkType != .loopback {
+            func show(_ link: LinkType) {
+                applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: link)
+            }
+            if peer.lifecycleState == .offline {
+                if peer.linkType != .unknown { show(.unknown) }
                 continue
             }
-            guard let alt = InterfaceClassifier.fallbackLinkForPeer(
-                host: peer.hostAddress, observedLink: obs, routeLink: routed
-            ) ?? usable(fallbackLink) else {
-                // Wait for a name that is still resolving; otherwise the stale label is dropped.
-                if routeLink != nil || InterfaceClassifier.isResolutionSettled(forRemoteHost: peer.hostAddress) {
-                    applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: .unknown)
+            let evidence = observed(peer.id)
+            if let link = usable(evidence) {
+                if link != peer.linkType { show(link) }
+            } else if evidence != nil {
+                if peer.linkType != .unknown { show(.unknown) }
+            } else if peer.linkType == .thunderbolt && !thunderboltUp {
+                if let link = usable(routed(peer.hostAddress)) {
+                    show(link)
+                } else if routeLink != nil || InterfaceClassifier.isResolutionSettled(forRemoteHost: peer.hostAddress) {
+                    show(.unknown) // otherwise wait for a name that is still resolving
                 }
-                continue
             }
-            // applyPeerPathInUse only logs when the peer's displayed link actually changes.
-            applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: alt)
-            if localCandidate == nil { localCandidate = alt }
         }
-        if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }), plan.nodes[localIdx].linkType == .thunderbolt {
-            let peerLinks = Set(plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline }.map(\.linkType))
-            let remainingSingle: LinkType? = {
-                let c = InterfaceClassifier.carrierActiveLinks().filter { usable($0) != nil }
-                return c.count == 1 ? c[0] : nil
-            }()
-            let localAlt = localCandidate ?? (peerLinks.count == 1 ? usable(peerLinks.first) : nil) ?? usable(fallbackLink) ?? remainingSingle
-            if let localAlt {
-                plan.nodes[localIdx].linkType = localAlt
-                plan.nodes[localIdx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: localAlt)
-            }
+
+        guard let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }) else { return }
+        let online = plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline }
+        // A stale THUNDERBOLT answer never labels this Mac either.
+        let local = InterfaceClassifier.localLink(
+            onlinePeerLinks: online.map { $0.linkType == .thunderbolt && !thunderboltUp ? .unknown : $0.linkType },
+            routeLink: { usable(routed($0)) }
+        )
+        if plan.nodes[localIdx].linkType != local {
+            plan.nodes[localIdx].linkType = local
+            plan.nodes[localIdx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: local)
         }
     }
 
@@ -893,7 +883,7 @@ public final class SwarmViewModel {
             plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: .unknown)
             changed = true
             if plan.nodes[idx].lifecycleState != .offline {
-                appendFeed(kind: .link, roleTag: "DOCTOR", message: "\(name) \(previousLink.rawValue) path no longer confirmed · link not identified yet · peer stays online")
+                appendPathNote("\(name) \(previousLink.rawValue) path no longer confirmed · link not identified yet · peer stays online")
             }
         }
         if port > 0 && plan.nodes[idx].port != port {
@@ -917,7 +907,9 @@ public final class SwarmViewModel {
                     : better
                     ? "\(name) \(linkType.rawValue) path restored · switched back from \(previousLink.rawValue) · peer stays online"
                     : "\(name) \(previousLink.rawValue) path dropped · fell back to \(linkType.rawValue) · peer stays online"
-                if eventFeed.first?.message != fixed {
+                if previousLink == .unknown {
+                    appendPathNote(fixed)
+                } else if eventFeed.first?.message != fixed {
                     appendFeed(kind: .link, roleTag: "DOCTOR", message: fixed)
                 }
             }
@@ -925,6 +917,16 @@ public final class SwarmViewModel {
         if changed {
             persistFleet()
         }
+    }
+
+    /// Logs a path becoming known or unknown, at most once a minute per message, so a path that alternates between
+    /// the two does not flood the feed. The label itself always changes at once.
+    private func appendPathNote(_ message: String) {
+        let now = Date()
+        recentPathNotes = recentPathNotes.filter { now.timeIntervalSince($0.value) < 60 }
+        guard recentPathNotes[message] == nil else { return }
+        recentPathNotes[message] = now
+        appendFeed(kind: .link, roleTag: "DOCTOR", message: message)
     }
 
     public func persistFleet() {
@@ -990,7 +992,7 @@ public final class SwarmViewModel {
                 memoryTotalGB: localInfo.memoryTotalGB,
                 hostAddress: "localhost",
                 port: listeningPort,
-                linkType: InterfaceClassifier.preferredLinkType(),
+                linkType: InterfaceClassifier.localLink(onlinePeerLinks: []),
                 computeRole: .coordinator,
                 resilience: ResilienceFlags(owner: true, doctor: true, witness: true),
                 lifecycleState: .active,
