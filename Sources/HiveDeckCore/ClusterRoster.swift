@@ -177,7 +177,16 @@ public extension SwarmPlan {
             var mergedNodes: [SwarmNode] = []
             for member in roster.members {
                 var node = member.toSwarmNode(localNodeID: localNodeID)
+                // Local node is always online; a remote peer's stale snapshot must never mark this Mac OFFLINE.
+                if node.isLocal && node.lifecycleState == .offline {
+                    node.lifecycleState = existingByID[node.id]?.lifecycleState ?? .active
+                    if node.lifecycleState == .offline { node.lifecycleState = .active }
+                }
                 if let prev = existingByID[node.id] {
+                    // Reachability is determined by local probes/traffic; never regress a live active peer to OFFLINE from another peer's stale snapshot.
+                    if !node.isLocal && prev.lifecycleState == .active && node.lifecycleState == .offline {
+                        node.lifecycleState = .active
+                    }
                     if node.isLocal && prev.telemetry.memoryUsedGB > 0 && prev.telemetry.timestamp >= node.telemetry.timestamp {
                         node.telemetry = prev.telemetry
                     } else if node.telemetry.memoryUsedGB <= 0 && prev.telemetry.memoryUsedGB > 0 {

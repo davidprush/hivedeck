@@ -349,6 +349,9 @@ public final class SwarmViewModel {
                         self.plan.nodes[idx].hostAddress = host
                         self.plan.nodes[idx].port = port
                         self.persistFleet()
+                        if !self.fixtureMode && !self.isMeshSyncInFlight {
+                            self.broadcastRosterUpdate()
+                        }
                     }
                 }
             }
@@ -576,7 +579,7 @@ public final class SwarmViewModel {
                         self.plan.nodes[idx].port = port
                     }
                 } else {
-                    // Existing multi-node coordinator pairing an additional Mac (e.g. one coordinator pairing another Mac):
+                    // Existing multi-node coordinator pairing an additional Mac (e.g. Node-A pairing Node-C):
                     // keep our existing cluster & peers intact, add the new Mac, bump epoch, and gossip to all peers!
                     var added = result.node
                     added.hostAddress = host

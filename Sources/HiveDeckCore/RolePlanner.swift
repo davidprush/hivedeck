@@ -443,11 +443,8 @@ public struct RolePlanner: Sendable {
         if activeShards >= 2 {
             next.distributionMode = .pipeline
         }
-        // Only increment clusterEpoch if a compute role actually changed (never on routine reconnect!)
-        if next.nodes[idx].computeRole != prevRole {
-            next.revision += 1
-            next.updatedAt = Date()
-        }
+        // Never increment clusterEpoch on reconnect (a restarted peer must not outrank the live cluster's epoch)
+        _ = prevRole
         return (next, true)
     }
 }
