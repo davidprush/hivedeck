@@ -326,6 +326,34 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         return kind == .unknown ? nil : kind
     }
 
+    /// Decides the label for a successful outgoing exchange and whether it counts as a live observation.
+    /// A Thunderbolt route on a Mac whose Thunderbolt link has no carrier is stale: it is replaced by the
+    /// supplied replacement (or left unknown) and is never confirmed, so it is never recorded as live.
+    static func outboundPathDecision(
+        routed: LinkType?,
+        classified: LinkType,
+        thunderboltHasCarrier: Bool,
+        staleReplacement: () -> LinkType?
+    ) -> (link: LinkType, isLive: Bool) {
+        let link = routed ?? classified
+        if link == .thunderbolt && !thunderboltHasCarrier {
+            return (staleReplacement() ?? .unknown, false)
+        }
+        return (link, routed != nil && routed != .loopback && routed != .unknown)
+    }
+
+    /// Link label for the joining Mac on the receiving side of pairing, from the address its connection came from.
+    static func pairingLink(joinerHost: String, remoteAddress: String?) async -> LinkType {
+        let lower = joinerHost.lowercased()
+        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" { return .loopback }
+        return await InterfaceClassifier.classifyPathResolving(remoteHost: remoteAddress ?? joinerHost)
+    }
+
+    /// Forgets the last reported link so the first observation after (re-)pairing reaches the UI.
+    private func resetReportedLink(nodeID: String) {
+        lock.withLock { _ = peerReportedLink.removeValue(forKey: nodeID) }
+    }
+
     /// Restores previously persisted alternate paths for a peer (after relaunch).
     public func restoreAlternatePaths(nodeID: String, hosts: [String], port: UInt16) {
         for h in hosts { noteAlternatePath(nodeID: nodeID, host: h, port: port) }
@@ -384,6 +412,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             peerPublicKeys.removeValue(forKey: nodeID)
             peerCandidates.removeValue(forKey: nodeID)
             peerActiveLink.removeValue(forKey: nodeID)
+            peerReportedLink.removeValue(forKey: nodeID)
+            inboundObservedLink.removeValue(forKey: nodeID)
+            peerLiveObservedLink.removeValue(forKey: nodeID)
             preferredReturnStreak.removeValue(forKey: nodeID)
         }
     }
@@ -395,6 +426,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             peerPublicKeys.removeAll()
             peerCandidates.removeAll()
             peerActiveLink.removeAll()
+            peerReportedLink.removeAll()
+            inboundObservedLink.removeAll()
+            peerLiveObservedLink.removeAll()
             preferredReturnStreak.removeAll()
         }
     }
@@ -576,11 +610,17 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         let nwBrowser = NWBrowser(for: descriptor, using: .tcp)
         nwBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             guard let self else { return }
+            // The interface Bonjour answered on is not necessarily the one that will carry traffic, so it is not used.
             let peers: [DiscoveredPeer] = results.compactMap { result in
-                if case let .service(name, _, _, interface) = result.endpoint {
+                if case let .service(name, _, _, _) = result.endpoint {
                     if name == self.localInfo.displayName { return nil }
-                    let link = interface.map { InterfaceClassifier.classify(interfaceName: $0.name) } ?? InterfaceClassifier.preferredLinkType()
-                    return DiscoveredPeer(displayName: name, host: "\(name).local", port: 0, linkType: link)
+                    let host = "\(name).local"
+                    return DiscoveredPeer(
+                        displayName: name,
+                        host: host,
+                        port: 0,
+                        linkType: InterfaceClassifier.classifyPathInUse(remoteHost: host, interfaceName: nil)
+                    )
                 }
                 return nil
             }
@@ -589,9 +629,31 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 return self.onDiscoveredPeersChanged
             }
             cb?(peers)
+            guard peers.contains(where: { $0.linkType == .unknown }) else { return }
+            Task { await self.refineDiscoveredPeerLinks(peers) }
         }
         nwBrowser.start(queue: queue)
         lock.withLock { self.browser = nwBrowser }
+    }
+
+    /// Resolves names that were not cached when Bonjour reported them, then republishes the list once if a label
+    /// became known. Dropped if Bonjour has reported a newer list meanwhile.
+    private func refineDiscoveredPeerLinks(_ peers: [DiscoveredPeer]) async {
+        var refined: [DiscoveredPeer] = []
+        for peer in peers {
+            let link = await InterfaceClassifier.classifyPathResolving(remoteHost: peer.host)
+            refined.append(DiscoveredPeer(
+                id: peer.id, displayName: peer.displayName, host: peer.host, port: peer.port,
+                linkType: link, discoveredAt: peer.discoveredAt
+            ))
+        }
+        guard refined != peers else { return }
+        let cb = lock.withLock { () -> (@Sendable ([DiscoveredPeer]) -> Void)? in
+            guard self.discoveredPeers == peers else { return nil }
+            self.discoveredPeers = refined
+            return self.onDiscoveredPeersChanged
+        }
+        cb?(refined)
     }
 
     public func stopBrowsing() {
@@ -710,6 +772,12 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             rosterCB?(signedRoster.payload, true)
         }
 
+        // The probe connects separately and can time out even when pairing succeeds; decide again in that case.
+        let pairedLink = probe.reachable
+            ? probe.linkType
+            : await InterfaceClassifier.classifyPathResolving(remoteHost: trimmedHost)
+        resetReportedLink(nodeID: reply.nodeID)
+
         let node = SwarmNode(
             id: reply.nodeID,
             displayName: reply.displayName,
@@ -717,9 +785,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             memoryTotalGB: reply.memoryTotalGB,
             hostAddress: trimmedHost,
             port: port,
-            linkType: probe.linkType,
+            linkType: pairedLink,
             linkRTTMs: probe.rttMs,
-            linkGoodputGbps: probe.goodputGbps > 0 ? probe.goodputGbps : InterfaceClassifier.estimatedBandwidthGbps(for: probe.linkType),
+            linkGoodputGbps: probe.goodputGbps > 0 ? probe.goodputGbps : InterfaceClassifier.estimatedBandwidthGbps(for: pairedLink),
             computeRole: .coordinator,
             resilience: ResilienceFlags(owner: true, doctor: false, witness: false),
             lifecycleState: .active,
@@ -953,17 +1021,18 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
         if primary.ok {
             let liveOutbound = Self.liveConnectionLink(remoteHost: endpoint.host, interfaceName: primary.interfaceName)
-            var link = liveOutbound ?? InterfaceClassifier.classifyPathInUse(remoteHost: endpoint.host, interfaceName: nil)
-            var linkIsLiveObservation = (liveOutbound != nil && liveOutbound != .loopback)
-            if let liveOutbound, liveOutbound != .loopback {
-                recordLiveObservedLink(nodeID: endpoint.nodeID, link: liveOutbound)
-            }
-            // A Thunderbolt path cannot carry traffic once this Mac's Thunderbolt link has no carrier.
-            if link == .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt) {
-                if let alt = InterfaceClassifier.fallbackLinkForPeer(host: endpoint.host, observedLink: nil) {
-                    link = alt
-                }
-                linkIsLiveObservation = false
+            // A Thunderbolt path cannot carry traffic once this Mac's Thunderbolt link has no carrier, so the
+            // carrier check comes before anything is recorded as a live observation.
+            let outbound = Self.outboundPathDecision(
+                routed: liveOutbound,
+                classified: InterfaceClassifier.classifyPathInUse(remoteHost: endpoint.host, interfaceName: nil),
+                thunderboltHasCarrier: InterfaceClassifier.isLinkCarrierActive(.thunderbolt),
+                staleReplacement: { InterfaceClassifier.fallbackLinkForPeer(host: endpoint.host, observedLink: nil) }
+            )
+            var link = outbound.link
+            let linkIsLiveObservation = outbound.isLive
+            if linkIsLiveObservation {
+                recordLiveObservedLink(nodeID: endpoint.nodeID, link: link)
             }
             // A recent authenticated inbound observation is the interface the peer's live connection arrived on.
             // It can replace a fallback label (including ETHERNET) whenever our own outbound interface is not
@@ -1009,8 +1078,10 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 timeout: 2.0
             )
             guard attempt.ok else { continue }
-            var link = InterfaceClassifier.classifyPathInUse(remoteHost: candidate.host, interfaceName: attempt.interfaceName)
-            if link == .unknown || link == .loopback { link = candidate.linkType }
+            // The candidate's stored link type only orders attempts; it never labels the path.
+            let link = LinkFallbackPolicy.adoptedLink(
+                measured: await InterfaceClassifier.classifyPathResolving(remoteHost: candidate.host)
+            )
             lock.withLock { self.preferredReturnStreak[endpoint.nodeID] = 0 }
             adoptPath(nodeID: endpoint.nodeID, host: candidate.host, port: candidate.port, linkType: link, base: endpoint)
             reachCB?(endpoint.nodeID, true)
@@ -1047,8 +1118,10 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 timeout: 1.5
             )
             guard attempt.ok else { continue }
-            let link = InterfaceClassifier.classifyPathInUse(remoteHost: candidate.host, interfaceName: attempt.interfaceName)
-            let confirmedLink = (link == .unknown || link == .loopback) ? candidate.linkType : link
+            // An unknown path ranks last, so it never counts as a confirmed return to a preferred link.
+            let confirmedLink = LinkFallbackPolicy.adoptedLink(
+                measured: await InterfaceClassifier.classifyPathResolving(remoteHost: candidate.host)
+            )
             guard LinkFallbackPolicy.priority(confirmedLink) < LinkFallbackPolicy.priority(currentLink) else { continue }
             let streak = lock.withLock { () -> Int in
                 let n = (self.preferredReturnStreak[endpoint.nodeID] ?? 0) + 1
@@ -1131,9 +1204,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     // Confirmed only if the kernel route identified the carrying interface and it was not replaced.
                     var inboundConfirmed = routedInbound != nil && routedInbound != .loopback && routedInbound != .unknown
                     if inboundLink == .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt) {
-                        if let alt = InterfaceClassifier.fallbackLinkForPeer(host: remoteAddr, observedLink: nil) {
-                            inboundLink = alt
-                        }
+                        inboundLink = InterfaceClassifier.fallbackLinkForPeer(host: remoteAddr, observedLink: nil) ?? .unknown
                         // A fallback replacement (or a stale Thunderbolt route) is never a confirmed live observation.
                         inboundConfirmed = false
                     }
@@ -1236,6 +1307,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     )
                 }
 
+                let joinerLink = await Self.pairingLink(joinerHost: joinerHost, remoteAddress: remoteHostString(from: conn))
+                resetReportedLink(nodeID: verifyMsg.nodeID)
+
                 let pairedNode = SwarmNode(
                     id: verifyMsg.nodeID,
                     displayName: verifyMsg.displayName,
@@ -1243,9 +1317,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     memoryTotalGB: verifyMsg.memoryTotalGB,
                     hostAddress: joinerHost,
                     port: joinerPort,
-                    linkType: joinerHost == "localhost" ? .loopback : InterfaceClassifier.preferredLinkType(),
+                    linkType: joinerLink,
                     linkRTTMs: 0.4,
-                    linkGoodputGbps: InterfaceClassifier.estimatedBandwidthGbps(for: joinerHost == "localhost" ? .loopback : InterfaceClassifier.preferredLinkType()),
+                    linkGoodputGbps: InterfaceClassifier.estimatedBandwidthGbps(for: joinerLink),
                     computeRole: .shardedWorker,
                     resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
                     lifecycleState: .active,

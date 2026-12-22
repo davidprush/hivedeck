@@ -30,6 +30,12 @@ public enum LinkFallbackPolicy {
     /// Consecutive successful probes a more-preferred path must pass before switching back.
     public static let preferredReturnConfirmations = 2
 
+    /// Link to show after switching to a fallback candidate: only what the carrying interface shows.
+    /// A candidate's stored link type is an ordering hint and never stands in for an unknown path.
+    public static func adoptedLink(measured: LinkType) -> LinkType {
+        measured == .loopback ? .unknown : measured
+    }
+
     /// Orders alternate candidates: Ethernet first, then Wi-Fi, then anything else.
     /// The currently failing path and duplicate hosts are excluded. Candidates are never invented:
     /// only hosts the peer advertised, previously used, or that Bonjour discovered are considered.

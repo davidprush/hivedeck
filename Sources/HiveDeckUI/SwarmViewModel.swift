@@ -357,7 +357,9 @@ public final class SwarmViewModel {
         let present = Set((remotes.isEmpty ? plan.visibleNodes : remotes).map(\.linkType))
         let ordered: [LinkType] = [.thunderbolt, .ethernet, .wifi]
         let filtered = ordered.filter { present.contains($0) }
-        return filtered.isEmpty ? [.ethernet] : filtered
+        if !filtered.isEmpty { return filtered }
+        // Never substitute a real link name for a path that is not known.
+        return present.contains(.loopback) ? [.loopback] : [.unknown]
     }
 
     private func wireDiscovery() {
@@ -639,8 +641,15 @@ public final class SwarmViewModel {
         observedLink: ((String) -> LinkType?)? = nil,
         routeLink: ((String) -> LinkType?)? = nil
     ) {
-        guard !thunderboltUp else { return }
         let observed = observedLink ?? { [discovery] id in discovery.liveObservedLink(for: id) }
+        // A path left unknown at pairing is filled in as soon as a live connection identifies its interface.
+        for peer in plan.nodes where !peer.isLocal && peer.linkType == .unknown
+            && peer.lifecycleState != .removed && peer.lifecycleState != .offline {
+            guard let live = observed(peer.id), live != .unknown, live != .loopback,
+                  live != .thunderbolt || thunderboltUp else { continue }
+            applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: live)
+        }
+        guard !thunderboltUp else { return }
         let routed = routeLink ?? { host in InterfaceClassifier.cachedRouteLinkType(forRemoteHost: host) }
         let remaining = fallbackLink ?? InterfaceClassifier.carrierActiveLinks().first(where: { $0 != .thunderbolt })
 
@@ -725,9 +734,8 @@ public final class SwarmViewModel {
                 let result = try await discovery.pairWithHost(host: host, port: port, code: code)
                 let remoteEpoch = result.verifiedRoster?.payload.epoch ?? 0
                 let newEpoch = max(self.plan.revision, remoteEpoch) + 1
-                let resolvedLink = result.node.linkType == .unknown
-                    ? InterfaceClassifier.classify(forRemoteHost: host)
-                    : result.node.linkType
+                // Unknown stays unknown until a live connection identifies the carrying interface.
+                let resolvedLink = result.node.linkType
                 let localIsSolo = self.plan.visibleNodes.count <= 1
                 let incomingHasMultipleExistingPeers = (result.verifiedRoster?.payload.members.count ?? 0) > 2
 
@@ -866,6 +874,14 @@ public final class SwarmViewModel {
         if !host.isEmpty && plan.nodes[idx].hostAddress != host {
             plan.nodes[idx].hostAddress = host
             changed = true
+            // Switched to another address whose carrying interface is not known: the old label no longer applies.
+            if linkType == .unknown && previousLink != .unknown && previousLink != .loopback {
+                plan.nodes[idx].linkType = .unknown
+                plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: .unknown)
+                if plan.nodes[idx].lifecycleState != .offline {
+                    appendFeed(kind: .link, roleTag: "DOCTOR", message: "\(name) \(previousLink.rawValue) path dropped · switched to another address, link not identified yet · peer stays online")
+                }
+            }
         }
         if port > 0 && plan.nodes[idx].port != port {
             plan.nodes[idx].port = port
@@ -883,7 +899,9 @@ public final class SwarmViewModel {
             changed = true
             if plan.nodes[idx].lifecycleState != .offline {
                 let better = LinkFallbackPolicy.priority(linkType) < LinkFallbackPolicy.priority(previousLink)
-                let fixed = better
+                let fixed = previousLink == .unknown
+                    ? "\(name) path identified · \(linkType.rawValue)"
+                    : better
                     ? "\(name) \(linkType.rawValue) path restored · switched back from \(previousLink.rawValue) · peer stays online"
                     : "\(name) \(previousLink.rawValue) path dropped · fell back to \(linkType.rawValue) · peer stays online"
                 if eventFeed.first?.message != fixed {

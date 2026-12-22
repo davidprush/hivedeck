@@ -221,6 +221,11 @@ public extension SwarmPlan {
                     if (node.hostAddress.isEmpty || node.hostAddress == "localhost") && !prev.hostAddress.isEmpty && prev.hostAddress != "localhost" {
                         node.hostAddress = prev.hostAddress
                     }
+                } else if !node.isLocal && node.linkType != .loopback {
+                    // First seen through another Mac's roster: that label is the sender's path, not ours.
+                    // Leave it unknown (with the matching nominal bandwidth) until our own connection identifies it.
+                    node.linkType = .unknown
+                    node.linkGoodputGbps = 0.5
                 }
                 mergedNodes.append(node)
             }

@@ -1407,4 +1407,217 @@ struct HiveDeckTestSuite {
         #expect(src?.contains("inboundConfirmed = false") == true)
         #expect(src?.contains("if Self.liveConnectionLink(remoteHost: remoteAddr, interfaceName: inboundIf) != nil {") == false)
     }
+
+    // MARK: - Pass 13: pairing and link-probe labels
+
+    // "localhost." (trailing dot) connects over real loopback sockets but is not one of the literal loopback names,
+    // so no carrying interface can be determined for it. It stands in for any peer whose path is unknown.
+    private static let undeterminedHost = "localhost."
+
+    private final class PairedNodeBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: SwarmNode?
+        var node: SwarmNode? {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
+    private func makePass13Service(_ id: String) -> PeerDiscoveryService {
+        PeerDiscoveryService(
+            identity: NodeIdentity(nodeID: id),
+            localInfo: LocalHostInfo(displayName: id, chipName: "Apple Silicon", memoryTotalGB: 16, modelIdentifier: "Mac")
+        )
+    }
+
+    @Test("Pass 13: link probe and both sides of pairing do not guess a link type")
+    func testPairingAndProbeLeaveUndeterminedPathUnknown() async throws {
+        // Real: TCP probe, TLS pairing, and name resolution over loopback. Nothing about the path is injected.
+        let host = makePass13Service("p13-host")
+        let joiner = makePass13Service("p13-joiner")
+        let received = PairedNodeBox()
+        host.setOnPeerPaired { node in
+            received.node = node
+            return nil
+        }
+        let (port, session) = try await host.startHosting(port: 0, advertiseBonjour: false)
+        defer { host.stopHosting() }
+
+        let probe = await LinkProber.probe(host: Self.undeterminedHost, port: port, timeoutSeconds: 3)
+        #expect(probe.reachable)
+        #expect(probe.linkType == .unknown)
+
+        let result = try await joiner.pairWithHost(host: Self.undeterminedHost, port: port, code: session.code)
+        #expect(result.node.linkType == .unknown)
+        // Receiving side: the connection arrived from 127.0.0.1, so it is LOCAL, not the top-ranked active link.
+        #expect(received.node?.linkType == .loopback)
+
+        // An unreachable probe carries no traffic, so it has no label.
+        let dead = await LinkProber.probe(host: "nonexistent-peer-name.invalid", port: port, timeoutSeconds: 1)
+        #expect(!dead.reachable)
+        #expect(dead.linkType == .unknown)
+        // Receiving side with an address that cannot be tied to an interface.
+        #expect(await PeerDiscoveryService.pairingLink(joinerHost: "nonexistent-peer-name.invalid", remoteAddress: nil) == .unknown)
+    }
+
+    @Test("Pass 13: pairing label follows the real kernel route, ignoring a scope suffix on the address")
+    func testPairingLabelMatchesKernelRoute() async throws {
+        // Real, read-only: compare with /sbin/route for a documentation address. No packet is sent to it.
+        // This checks whichever interface this host really routes through; it is not a Wi-Fi proof.
+        let target = "192.0.2.1"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/sbin/route")
+        proc.arguments = ["-n", "get", target]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        try proc.run()
+        proc.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        guard let line = out.split(separator: "\n").first(where: { $0.contains("interface:") }),
+              let name = line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces) else { return }
+        let expected = InterfaceClassifier.classify(interfaceName: name)
+        guard expected != .loopback, expected != .thunderbolt else { return }
+
+        #expect(await PeerDiscoveryService.pairingLink(joinerHost: target, remoteAddress: target) == expected)
+        #expect(await PeerDiscoveryService.pairingLink(joinerHost: target, remoteAddress: target + "%bridge0") == expected)
+        #expect(InterfaceClassifier.classifyPathInUse(remoteHost: target, interfaceName: nil) == expected)
+    }
+
+    @Test("Pass 13: connecting through a fallback candidate does not turn an unknown path into the candidate's link type")
+    func testFallbackCandidateTypeNeverLabelsUnknownPath() async throws {
+        let host = makePass13Service("p13-fb-host")
+        let joiner = makePass13Service("p13-fb-joiner")
+        let (port, session) = try await host.startHosting(port: 0, advertiseBonjour: false)
+        defer { host.stopHosting() }
+        let paired = try await joiner.pairWithHost(host: "localhost", port: port, code: session.code)
+
+        // Injected: the current endpoint is unreachable and the working alternate is stored as WI-FI.
+        // Real: the authenticated exchange over the alternate, and the path decision after it.
+        joiner.registerPeerEndpoint(KnownPeerEndpoint(
+            nodeID: "p13-fb-host", host: "nonexistent-peer-name.invalid", port: port,
+            psk: paired.clusterPSK, tlsFingerprint: host.identity.tlsFingerprint
+        ))
+        joiner.noteAlternatePath(nodeID: "p13-fb-host", host: Self.undeterminedHost, port: port, linkType: .wifi)
+        await joiner.broadcastRosterAndTelemetry(ClusterRosterSnapshot(
+            clusterID: "p13", epoch: 1, modelID: "", estimatedModelGB: 0.25, distributionMode: .singleNode, members: []
+        ))
+
+        #expect(joiner.endpoint(for: "p13-fb-host")?.host == Self.undeterminedHost)
+        #expect(joiner.activeLink(for: "p13-fb-host") == .unknown)
+        #expect(joiner.liveObservedLink(for: "p13-fb-host") == nil)
+
+        #expect(LinkFallbackPolicy.adoptedLink(measured: .unknown) == .unknown)
+        #expect(LinkFallbackPolicy.adoptedLink(measured: .loopback) == .unknown)
+        #expect(LinkFallbackPolicy.adoptedLink(measured: .ethernet) == .ethernet)
+    }
+
+    @Test("Pass 13: a Thunderbolt route without carrier is neither a pairing label nor a live outgoing observation")
+    func testStaleThunderboltRouteIsNotLive() {
+        // All inputs injected into the production decision functions.
+        #expect(InterfaceClassifier.choosePathLink(route: .thunderbolt, subnetMatches: [.ethernet], thunderboltHasCarrier: false) == .unknown)
+        #expect(InterfaceClassifier.choosePathLink(route: nil, subnetMatches: [.thunderbolt], thunderboltHasCarrier: false) == .unknown)
+        #expect(InterfaceClassifier.choosePathLink(route: .thunderbolt, subnetMatches: [], thunderboltHasCarrier: true) == .thunderbolt)
+        #expect(InterfaceClassifier.choosePathLink(route: .wifi, subnetMatches: [.ethernet], thunderboltHasCarrier: false) == .wifi)
+
+        func decide(_ routed: LinkType?, _ classified: LinkType, carrier: Bool, _ alt: LinkType?) -> (link: LinkType, isLive: Bool) {
+            PeerDiscoveryService.outboundPathDecision(
+                routed: routed, classified: classified, thunderboltHasCarrier: carrier, staleReplacement: { alt }
+            )
+        }
+        #expect(decide(.thunderbolt, .unknown, carrier: false, nil) == (.unknown, false))
+        #expect(decide(.thunderbolt, .unknown, carrier: false, .ethernet) == (.ethernet, false))
+        #expect(decide(.thunderbolt, .thunderbolt, carrier: true, nil) == (.thunderbolt, true))
+        #expect(decide(.wifi, .wifi, carrier: false, .ethernet) == (.wifi, true))
+        #expect(decide(nil, .ethernet, carrier: false, nil) == (.ethernet, false))
+        #expect(decide(nil, .unknown, carrier: true, .ethernet) == (.unknown, false))
+    }
+
+    @Test("Pass 13: subnet matching skips interfaces that are down or have no carrier")
+    func testSubnetMatchSkipsDownInterfaces() {
+        // Injected interface list; the matching rule is the production one.
+        func item(_ name: String, up: Bool = true, link: Bool? = true) -> InterfaceClassifier.LocalIPv4Interface {
+            .init(name: name, address: inet_addr("192.0.2.10"), netmask: inet_addr("255.255.255.0"),
+                  flagsUpAndRunning: up, linkStateActive: link)
+        }
+        func matches(_ items: [InterfaceClassifier.LocalIPv4Interface]) -> [LinkType] {
+            InterfaceClassifier.subnetLinkMatches(remoteIP: "192.0.2.20", interfaces: items)
+        }
+        #expect(matches([item("bridge0", link: false), item("en5")]) == [.ethernet])
+        #expect(matches([item("en5", up: false), item("en0")]) == [.wifi])
+        #expect(matches([item("en5"), item("en0")]) == [.ethernet, .wifi])
+        #expect(matches([item("en5", link: nil)]) == [.ethernet])
+        #expect(matches([item("en5", up: false), item("bridge0", link: false)]).isEmpty)
+        #expect(InterfaceClassifier.subnetLinkMatches(remoteIP: "198.51.100.1", interfaces: [item("en5")]).isEmpty)
+    }
+
+    @Test("Pass 13: an unknown pairing label is shown as unknown and replaced only by a live observation")
+    @MainActor
+    func testUnknownPairingLabelStaysUnknownUntilObserved() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-p13-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        vm.plan.nodes.append(SwarmNode(
+            id: "peer-p13", displayName: "Node-B", chipName: "Apple Silicon · 16 GB", memoryTotalGB: 16,
+            hostAddress: "peer-p13.invalid", port: 47821, linkType: .unknown,
+            computeRole: .shardedWorker, lifecycleState: .active, isLocal: false
+        ))
+        func label() -> LinkType? { vm.plan.nodes.first(where: { $0.id == "peer-p13" })?.linkType }
+        #expect(vm.availableLinks == [.unknown])
+
+        // Injected: carrier state, observations, and route. Neither a sole remaining link nor a stale
+        // Thunderbolt observation may fill in the unknown label.
+        for up in [true, false] {
+            vm.reconcileLocalInterfaceState(thunderboltUp: up, fallbackLink: .ethernet, observedLink: { _ in nil }, routeLink: { _ in nil })
+            #expect(label() == .unknown)
+        }
+        vm.reconcileLocalInterfaceState(thunderboltUp: false, fallbackLink: nil, observedLink: { _ in .thunderbolt }, routeLink: { _ in nil })
+        #expect(label() == .unknown)
+
+        // Injected Wi-Fi observation, with Thunderbolt still up on this Mac.
+        vm.reconcileLocalInterfaceState(thunderboltUp: true, fallbackLink: nil, observedLink: { _ in .wifi }, routeLink: { _ in nil })
+        #expect(label() == .wifi)
+        #expect(vm.eventFeed.contains { $0.message == "Node-B path identified · WI-FI" })
+        #expect(!vm.eventFeed.contains { $0.message.contains("UNKNOWN") })
+
+        // Moving to another address whose carrying interface is unknown clears the old label.
+        vm.applyPeerPathInUse(peerID: "peer-p13", host: "peer-p13-alt.invalid", port: 47821, linkType: .unknown)
+        #expect(label() == .unknown)
+        #expect(vm.availableLinks == [.unknown])
+    }
+
+    @Test("Pass 13: a peer first learned from another Mac's roster does not inherit that Mac's link label")
+    @MainActor
+    func testTransitivePeerDoesNotInheritSenderLinkLabel() throws {
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: FleetPersistenceStore(
+            storeURL: FileManager.default.temporaryDirectory.appendingPathComponent("hivedeck-p13-\(UUID().uuidString).json")
+        ), autoStartNetworking: false)
+        // Injected roster: the sender reaches Node-C over Thunderbolt.
+        let remote = SwarmNode(
+            id: "peer-p13-c", displayName: "Node-C", chipName: "Apple Silicon", memoryTotalGB: 16,
+            hostAddress: "peer-p13-c.invalid", port: 47821, linkType: .thunderbolt,
+            computeRole: .shardedWorker, lifecycleState: .active, isLocal: false
+        )
+        let roster = ClusterRosterSnapshot(
+            clusterID: "p13", epoch: vm.plan.revision + 1, modelID: "", estimatedModelGB: 0.25,
+            distributionMode: .pipeline, members: [ClusterRosterMember(from: remote)]
+        )
+        let merged = vm.plan.merging(roster: roster, localNodeID: vm.identity.nodeID)
+        #expect(merged.nodes.first(where: { $0.id == "peer-p13-c" })?.linkType == .unknown)
+    }
+
+    @Test("Pass 13: discovery sources no longer rank links for a peer label")
+    func testDiscoverySourcesDoNotRankPeerLinks() throws {
+        // Source check only.
+        let dir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/HiveDeckDiscovery")
+        for file in ["PeerDiscoveryService.swift", "LinkProber.swift"] {
+            let src = try String(contentsOf: dir.appendingPathComponent(file), encoding: .utf8)
+            #expect(!src.contains("preferredLinkType"))
+            #expect(!src.contains("candidate.linkType"))
+        }
+    }
 }

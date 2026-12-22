@@ -85,25 +85,9 @@ public enum InterfaceClassifier {
         return active.first?.linkType ?? .loopback
     }
 
-    /// Classifies the link type for a target host/IP using the resolved NWPath interface name first,
-    /// then IPv4 subnet matching against local interfaces, falling back to preferredLinkType() (never .unknown).
-    public static func classify(forRemoteHost host: String, interfaceName: String? = nil) -> LinkType {
-        let lower = host.lowercased()
-        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
-            return .loopback
-        }
-        if let name = interfaceName {
-            let direct = classify(interfaceName: name)
-            if direct != .unknown { return direct }
-        }
-        if let matched = matchInterfaceByIPv4Subnet(remoteIP: host), matched != .unknown {
-            return matched
-        }
-        return preferredLinkType()
-    }
-
-    /// Classifies the path actually used to reach a numeric remote IPv4 by local subnet match first,
-    /// then falls back to the NWPath interface name / preferred link.
+    /// Link label for the path to a remote host: kernel route first, then an unambiguous subnet match,
+    /// otherwise .unknown. Used by recorded observations, link probes, pairing on both sides, and fallback adoption.
+    /// Uses cached name resolution only; background callers that need an answer now use classifyPathResolving.
     public static func classifyPathInUse(remoteHost: String, interfaceName: String?) -> LinkType {
         let lower = remoteHost.lowercased()
         if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
@@ -114,14 +98,50 @@ public enum InterfaceClassifier {
         _ = interfaceName
         // Resolve .local / hostnames to the IPv4 actually used, then decide route-first.
         guard let ipv4 = cachedResolvedIPv4(remoteHost), !isLoopbackIPv4(ipv4) else { return .unknown }
-        let subnetMatches = subnetLinkMatches(remoteIP: ipv4)
-        return choosePathLink(route: cachedRouteLinkType(forRemoteHost: ipv4), subnetMatches: subnetMatches)
+        return choosePathLink(
+            route: cachedRouteLinkType(forRemoteHost: ipv4),
+            subnetMatches: subnetLinkMatches(remoteIP: ipv4),
+            thunderboltHasCarrier: isLinkCarrierActive(.thunderbolt)
+        )
+    }
+
+    /// Same decision as classifyPathInUse, but resolves an uncached hostname first (off the calling thread),
+    /// so a first pairing with a ".local" name is not reported unknown merely because the cache is cold.
+    public static func classifyPathResolving(remoteHost: String) async -> LinkType {
+        let trimmed = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if numericIPv4(trimmed) == nil, ResolutionCache.shared.cached(trimmed) == nil {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    _ = ResolutionCache.shared.resolveNow(trimmed)
+                    continuation.resume()
+                }
+            }
+        }
+        return classifyPathInUse(remoteHost: trimmed, interfaceName: nil)
+    }
+
+    /// Numeric IPv4 without any interface scope suffix ("a.b.c.d%en5" -> "a.b.c.d"), or nil if not a numeric IPv4.
+    /// Network.framework can append the scope when describing the remote address of an accepted connection.
+    static func numericIPv4(_ host: String) -> String? {
+        let bare = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
+        var probe = in_addr()
+        return inet_pton(AF_INET, bare, &probe) == 1 ? bare : nil
     }
 
     /// Single production decision for the path in use:
     /// route first; otherwise an unambiguous subnet match (only when the route is unknown); otherwise unknown.
     /// Never uses interface-list order or Thunderbolt/Ethernet/Wi-Fi preference ranking.
-    public static func choosePathLink(route: LinkType?, subnetMatches: [LinkType]) -> LinkType {
+    /// A Thunderbolt answer without Thunderbolt carrier is a stale route, so the path is unknown.
+    public static func choosePathLink(
+        route: LinkType?,
+        subnetMatches: [LinkType],
+        thunderboltHasCarrier: Bool = true
+    ) -> LinkType {
+        let link = choosePathLinkIgnoringCarrier(route: route, subnetMatches: subnetMatches)
+        return (link == .thunderbolt && !thunderboltHasCarrier) ? .unknown : link
+    }
+
+    private static func choosePathLinkIgnoringCarrier(route: LinkType?, subnetMatches: [LinkType]) -> LinkType {
         if let route, route != .unknown, route != .loopback {
             return route
         }
@@ -325,8 +345,7 @@ public enum InterfaceClassifier {
     public static func resolveIPv4(_ host: String) -> String? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        var probe = in_addr()
-        if inet_pton(AF_INET, trimmed, &probe) == 1 { return trimmed }
+        if let numeric = numericIPv4(trimmed) { return numeric }
         if trimmed.contains(":") { return nil } // IPv6 literal: route lookup handles IPv4 only
         return preferredResolvedIPv4(resolveAllIPv4Blocking(trimmed))
     }
@@ -371,8 +390,7 @@ public enum InterfaceClassifier {
     /// Non-blocking resolution: numeric IPv4 returned directly; hostnames served from cache, with a background refresh on miss/expiry.
     public static func cachedResolvedIPv4(_ host: String) -> String? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        var probe = in_addr()
-        if inet_pton(AF_INET, trimmed, &probe) == 1 { return trimmed }
+        if let numeric = numericIPv4(trimmed) { return numeric }
         if let hit = ResolutionCache.shared.cached(trimmed) { return hit }
         ResolutionCache.shared.refreshInBackground(trimmed)
         return nil
@@ -404,17 +422,14 @@ public enum InterfaceClassifier {
         return active.first?.linkType
     }
 
-    /// Link type inferred for an alternate candidate host (subnet match only; unresolved names are .unknown
-    /// until a connection reveals the interface actually used).
+    /// Hint for ordering alternate candidate hosts (unambiguous subnet match only; otherwise .unknown).
+    /// This is never shown as the path in use: adoption re-derives the link from the kernel route.
     public static func classifyCandidate(host: String) -> LinkType {
         let lower = host.lowercased()
         if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
             return .loopback
         }
-        if let matched = matchInterfaceByIPv4Subnet(remoteIP: host), matched != .unknown {
-            return matched
-        }
-        return .unknown
+        return unambiguousLink(fromSubnetMatches: subnetLinkMatches(remoteIP: host)) ?? .unknown
     }
 
     /// Pure rule: a subnet match is usable only when all matching interfaces agree on one link type.
@@ -423,56 +438,57 @@ public enum InterfaceClassifier {
         return distinct.count == 1 ? distinct.first : nil
     }
 
-    /// All link types of local IPv4 interfaces whose subnet contains remoteIP.
+    /// One local IPv4 address with the state needed to decide whether it can carry traffic.
+    struct LocalIPv4Interface {
+        var name: String
+        var address: in_addr_t
+        var netmask: in_addr_t
+        var flagsUpAndRunning: Bool
+        var linkStateActive: Bool?
+    }
+
+    /// All link types of usable local IPv4 interfaces whose subnet contains remoteIP.
+    /// Interfaces that are down, or whose link status is inactive, are skipped.
     static func subnetLinkMatches(remoteIP: String) -> [LinkType] {
-        var targetAddr = in_addr()
-        guard inet_pton(AF_INET, remoteIP, &targetAddr) == 1 else { return [] }
-        let targetVal = targetAddr.s_addr
+        subnetLinkMatches(remoteIP: remoteIP, interfaces: localIPv4Interfaces())
+    }
+
+    /// Pure form of the subnet match, so interface state can be supplied by tests.
+    static func subnetLinkMatches(remoteIP: String, interfaces: [LocalIPv4Interface]) -> [LinkType] {
+        var target = in_addr()
+        guard inet_pton(AF_INET, remoteIP, &target) == 1 else { return [] }
+        return interfaces.compactMap { item in
+            guard carrierActive(flagsUpAndRunning: item.flagsUpAndRunning, linkStateActive: item.linkStateActive),
+                  item.netmask != 0,
+                  (target.s_addr & item.netmask) == (item.address & item.netmask) else { return nil }
+            return classify(interfaceName: item.name)
+        }
+    }
+
+    private static func localIPv4Interfaces() -> [LocalIPv4Interface] {
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
         defer { freeifaddrs(first) }
-        var matches: [LinkType] = []
+        var result: [LocalIPv4Interface] = []
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             if let namePtr = current.pointee.ifa_name,
                let addrPtr = current.pointee.ifa_addr,
                let maskPtr = current.pointee.ifa_netmask,
                addrPtr.pointee.sa_family == UInt8(AF_INET) {
-                let ifAddr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                let mask = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                if mask != 0 && (targetVal & mask) == (ifAddr & mask) {
-                    matches.append(classify(interfaceName: String(cString: namePtr)))
-                }
+                let name = String(cString: namePtr)
+                let flags = Int32(current.pointee.ifa_flags)
+                result.append(LocalIPv4Interface(
+                    name: name,
+                    address: addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr },
+                    netmask: maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr },
+                    flagsUpAndRunning: (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0,
+                    linkStateActive: linkStateActive(interfaceName: name)
+                ))
             }
             ptr = current.pointee.ifa_next
         }
-        return matches
-    }
-
-    /// Link type from subnet matching only if every matching local interface has the same link type.
-    static func unambiguousSubnetLink(remoteIP: String) -> LinkType? {
-        var targetAddr = in_addr()
-        guard inet_pton(AF_INET, remoteIP, &targetAddr) == 1 else { return nil }
-        let targetVal = targetAddr.s_addr
-        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return nil }
-        defer { freeifaddrs(first) }
-        var matches: [LinkType] = []
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = ptr {
-            if let namePtr = current.pointee.ifa_name,
-               let addrPtr = current.pointee.ifa_addr,
-               let maskPtr = current.pointee.ifa_netmask,
-               addrPtr.pointee.sa_family == UInt8(AF_INET) {
-                let ifAddr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                let mask = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                if mask != 0 && (targetVal & mask) == (ifAddr & mask) {
-                    matches.append(classify(interfaceName: String(cString: namePtr)))
-                }
-            }
-            ptr = current.pointee.ifa_next
-        }
-        return unambiguousLink(fromSubnetMatches: matches)
+        return result
     }
 
     /// Interface carrying traffic to a remote host: the kernel route for the resolved remote IPv4.
@@ -481,36 +497,6 @@ public enum InterfaceClassifier {
         let lower = host.lowercased()
         if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" { return .loopback }
         return cachedRouteLinkType(forRemoteHost: host)
-    }
-
-    private static func matchInterfaceByIPv4Subnet(remoteIP: String) -> LinkType? {
-        var targetAddr = in_addr()
-        guard inet_pton(AF_INET, remoteIP, &targetAddr) == 1 else { return nil }
-        let targetVal = targetAddr.s_addr
-
-        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return nil }
-        defer { freeifaddrs(first) }
-
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = ptr {
-            let flags = Int32(current.pointee.ifa_flags)
-            let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
-            if isUp,
-               let namePtr = current.pointee.ifa_name,
-               let addrPtr = current.pointee.ifa_addr,
-               let maskPtr = current.pointee.ifa_netmask,
-               addrPtr.pointee.sa_family == UInt8(AF_INET) {
-                let ifAddr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                let mask = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
-                if mask != 0 && (targetVal & mask) == (ifAddr & mask) {
-                    let kind = classify(interfaceName: String(cString: namePtr))
-                    if kind != .unknown { return kind }
-                }
-            }
-            ptr = current.pointee.ifa_next
-        }
-        return nil
     }
 
     private static func priority(_ link: LinkType) -> Int {
