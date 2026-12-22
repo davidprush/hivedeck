@@ -29,6 +29,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
     public var lastSeen: Date
     public var footnote: String
     public var wasStandby: Bool
+    /// Other known paths (hosts) on which this peer was previously reached or advertised (link fallback).
+    public var alternateHosts: [String]?
 
     public init(
         id: String,
@@ -47,7 +49,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         resilience: ResilienceFlags,
         lastSeen: Date,
         footnote: String,
-        wasStandby: Bool
+        wasStandby: Bool,
+        alternateHosts: [String]? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -66,9 +69,10 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.lastSeen = lastSeen
         self.footnote = footnote
         self.wasStandby = wasStandby
+        self.alternateHosts = alternateHosts
     }
 
-    public init(node: SwarmNode, publicKeyBase64: String, clusterPSK: String) {
+    public init(node: SwarmNode, publicKeyBase64: String, clusterPSK: String, alternateHosts: [String]? = nil) {
         self.id = node.id
         self.displayName = node.displayName
         self.chipName = node.chipName
@@ -86,6 +90,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.lastSeen = node.lastSeen
         self.footnote = node.footnote
         self.wasStandby = node.lifecycleState == .standby || node.lifecycleState == .paired || node.computeRole == .standby
+        self.alternateHosts = alternateHosts
     }
 
     /// Reconstructs a persisted remote peer as OFFLINE on launch until the background reconnect probe confirms liveness.

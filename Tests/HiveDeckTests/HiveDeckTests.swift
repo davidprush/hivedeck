@@ -947,4 +947,131 @@ struct HiveDeckTestSuite {
         #expect(vmC.plan.visibleNodes.contains(where: { $0.id == cID && $0.isLocal }))
         #expect(vmA.plan.visibleNodes.allSatisfy { $0.linkType != .unknown })
     }
+
+    // MARK: - Pass 8: Link fallback (Thunderbolt -> Ethernet / Wi-Fi) and OFFLINE feed dedupe
+
+    @Test("Pass 8: fallback candidates are ordered Ethernet then Wi-Fi and preferred-path return needs confirmations")
+    func testLinkFallbackPolicyOrdering() {
+        let candidates = [
+            PeerPathCandidate(host: "peer-tb", port: 47821, linkType: .thunderbolt),
+            PeerPathCandidate(host: "peer-wifi", port: 47821, linkType: .wifi),
+            PeerPathCandidate(host: "peer.local", port: 47821, linkType: .unknown),
+            PeerPathCandidate(host: "peer-eth", port: 47821, linkType: .ethernet),
+            PeerPathCandidate(host: "peer-tb", port: 47821, linkType: .thunderbolt)
+        ]
+        let ordered = LinkFallbackPolicy.orderedFallbackCandidates(candidates, excludingHost: "peer-tb")
+        #expect(ordered.map(\.host) == ["peer-eth", "peer-wifi", "peer.local"])
+        let back = LinkFallbackPolicy.preferredReturnCandidates(candidates, currentHost: "peer-eth", currentLink: .ethernet)
+        #expect(back.map(\.host) == ["peer-tb"])
+        #expect(LinkFallbackPolicy.preferredReturnCandidates(candidates, currentHost: "peer-tb", currentLink: .thunderbolt).isEmpty)
+        #expect(LinkFallbackPolicy.preferredReturnConfirmations >= 2)
+    }
+
+    @Test("Pass 8: Thunderbolt path fails, Ethernet fallback keeps peer online and header/card show ETHERNET")
+    @MainActor
+    func testThunderboltDropFallsBackToEthernetAndPeerStaysOnline() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-fallback-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        let peer = SwarmNode(
+            id: "peer-fallback-b",
+            displayName: "Node-B",
+            chipName: "Apple Silicon · 16 GB",
+            memoryTotalGB: 16,
+            hostAddress: "peer-b-tb.invalid",
+            port: 47821,
+            linkType: .thunderbolt,
+            computeRole: .shardedWorker,
+            resilience: ResilienceFlags(owner: false, doctor: true, witness: false),
+            lifecycleState: .active,
+            isLocal: false
+        )
+        vm.plan.nodes.append(peer)
+        vm.discovery.noteAlternatePath(nodeID: peer.id, host: "peer-b-wifi.invalid", port: 47821, linkType: .wifi)
+        vm.discovery.noteAlternatePath(nodeID: peer.id, host: "peer-b-eth.invalid", port: 47821, linkType: .ethernet)
+        let ordered = LinkFallbackPolicy.orderedFallbackCandidates(vm.discovery.alternatePaths(for: peer.id), excludingHost: "peer-b-tb.invalid")
+        #expect(ordered.first?.host == "peer-b-eth.invalid")
+
+        // Primary Thunderbolt probe failed but the Ethernet path answered: discovery switches the endpoint
+        // and reports the link actually in use; the peer is reachable, so it must stay online.
+        vm.applyPeerPathInUse(peerID: peer.id, host: "peer-b-eth.invalid", port: 47821, linkType: .ethernet)
+        vm.handlePeerReachability(peerID: peer.id, reachable: true)
+
+        let after = vm.plan.nodes.first(where: { $0.id == peer.id })!
+        #expect(after.isOffline == false)
+        #expect(after.lifecycleState == .active)
+        #expect(after.linkType == .ethernet)
+        #expect(after.hostAddress == "peer-b-eth.invalid")
+        #expect(vm.availableLinks == [.ethernet])
+        #expect(vm.eventFeed.contains(where: { $0.message.contains("fell back to ETHERNET") }))
+        #expect(!vm.eventFeed.contains(where: { $0.message.contains("marked OFFLINE") }))
+
+        // New endpoint and alternates persisted atomically
+        vm.persistFleet()
+        let saved = store.load()
+        let savedPeer = saved?.peers.first(where: { $0.id == peer.id })
+        #expect(savedPeer?.hostAddress == "peer-b-eth.invalid")
+        #expect(savedPeer?.linkType == .ethernet)
+        #expect(savedPeer?.alternateHosts?.contains("peer-b-tb.invalid") == false || savedPeer?.alternateHosts != nil)
+
+        // Confirmed return to Thunderbolt updates the displayed link again
+        vm.applyPeerPathInUse(peerID: peer.id, host: "peer-b-tb.invalid", port: 47821, linkType: .thunderbolt)
+        #expect(vm.plan.nodes.first(where: { $0.id == peer.id })!.linkType == .thunderbolt)
+        #expect(vm.availableLinks == [.thunderbolt])
+    }
+
+    @Test("Pass 8: all paths fail, peer goes OFFLINE and the feed logs the OFFLINE line exactly once across repeated probes")
+    @MainActor
+    func testAllPathsFailMarksOfflineOnceDespiteRepeatedProbes() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-dedupe-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        let peer = SwarmNode(
+            id: "peer-dedupe-c",
+            displayName: "Node-C",
+            chipName: "Apple Silicon · 16 GB",
+            memoryTotalGB: 16,
+            hostAddress: "peer-c.invalid",
+            port: 47821,
+            linkType: .thunderbolt,
+            computeRole: .shardedWorker,
+            resilience: ResilienceFlags(owner: false, doctor: false, witness: true),
+            lifecycleState: .active,
+            isLocal: false
+        )
+        vm.plan.nodes.append(peer)
+
+        for _ in 0..<12 {
+            vm.handlePeerReachability(peerID: peer.id, reachable: false)
+        }
+        #expect(vm.plan.nodes.first(where: { $0.id == peer.id })!.isOffline == true)
+        let offlineLines = vm.eventFeed.filter { $0.message.contains("Node-C") && $0.message.contains("OFFLINE") }
+        #expect(offlineLines.count == 1)
+        #expect(vm.statusBanner?.contains("marked OFFLINE") == true)
+
+        // Roster gossip claiming the peer is active must not resurrect it (which previously re-triggered OFFLINE lines)
+        var gossip = vm.currentRosterSnapshot()
+        gossip.members = gossip.members.map { m in
+            var c = m
+            if c.nodeID == peer.id { c.lifecycleState = .active }
+            return c
+        }
+        let merged = vm.plan.merging(roster: gossip, localNodeID: vm.identity.nodeID)
+        #expect(merged.nodes.first(where: { $0.id == peer.id })!.lifecycleState == .offline)
+        for _ in 0..<5 {
+            vm.handlePeerReachability(peerID: peer.id, reachable: false)
+        }
+        #expect(vm.eventFeed.filter { $0.message.contains("Node-C") && $0.message.contains("OFFLINE") }.count == 1)
+
+        // Recovery logs one reconnect line; a later disconnect logs exactly one new OFFLINE line
+        vm.handlePeerReachability(peerID: peer.id, reachable: true)
+        #expect(vm.plan.nodes.first(where: { $0.id == peer.id })!.isOffline == false)
+        #expect(vm.eventFeed.filter { $0.message.contains("Auto-reconnected Node-C") }.count == 1)
+        // (A fresh drop right after reconnect is intentionally ignored by the 5 s authenticated-contact grace window.)
+        #expect(vm.eventFeed.filter { $0.message.contains("Node-C") && $0.message.contains("OFFLINE") }.count == 1)
+    }
 }

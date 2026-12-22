@@ -110,6 +110,8 @@ public final class SwarmViewModel {
     private var lastAuthenticatedContact: [String: Date] = [:]
     private var appNapActivity: NSObjectProtocol?
     private let rosterBox = LatestRosterBox()
+    /// Peers for which the current unreachable/OFFLINE transition has already been logged (dedupe).
+    private var offlineAnnouncedPeers: Set<String> = []
     private let fixtureMode: Bool
     private let autoStartNetworking: Bool
 
@@ -120,6 +122,8 @@ public final class SwarmViewModel {
         openChatDrawer: Bool = false,
         fixtureNodeCount: Int = 4,
         fixtureOfflineCount: Int = 0,
+        fixtureLinkFallback: Bool = false,
+        fixtureOfflineDedupe: Bool = false,
         persistenceStore: FleetPersistenceStore = FleetPersistenceStore(),
         autoStartNetworking: Bool = true
     ) {
@@ -163,9 +167,36 @@ public final class SwarmViewModel {
                     }
                 }
             }
+            if fixtureLinkFallback {
+                // Thunderbolt path to Node-B dropped; Ethernet fallback keeps Node-B online.
+                fixturePlan.nodes = Array(fixturePlan.nodes.prefix(3))
+                if let bIdx = fixturePlan.nodes.firstIndex(where: { $0.displayName == "Node-B" }) {
+                    fixturePlan.nodes[bIdx].linkType = .ethernet
+                    fixturePlan.nodes[bIdx].linkRTTMs = 0.8
+                    fixturePlan.nodes[bIdx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: .ethernet)
+                    fixturePlan.nodes[bIdx].hostAddress = "node-b-eth.local"
+                    fixturePlan.nodes[bIdx].lifecycleState = .active
+                    fixturePlan.nodes[bIdx].footnote = "paired · TLS pinned · fallback path"
+                }
+                if let cIdx = fixturePlan.nodes.firstIndex(where: { $0.displayName == "Node-C" }) {
+                    fixturePlan.nodes[cIdx].linkType = .ethernet
+                }
+                fixtureFeed = [
+                    SwarmFeedEntry(kind: .link, roleTag: "DOCTOR", message: "Node-B Thunderbolt path dropped · fell back to ETHERNET · peer stays online", isAlert: false),
+                    SwarmFeedEntry(kind: .link, roleTag: "OWNER", message: "Node-B endpoint switched to Ethernet path · persisted atomically", isAlert: false)
+                ] + fixtureFeed.filter { !$0.message.contains("Thunderbolt Bridge") }
+            }
             self.plan = fixturePlan
             self.compositor = built.compositor
             self.eventFeed = fixtureFeed
+            if fixtureOfflineDedupe {
+                // Replay a true disconnect: repeated failed probes must log the OFFLINE line exactly once.
+                if let target = self.plan.nodes.last(where: { !$0.isLocal }) {
+                    for _ in 0..<8 {
+                        self.handlePeerReachability(peerID: target.id, reachable: false)
+                    }
+                }
+            }
             self.chatMessages = [
                 HiveDeckChatMessage(
                     role: .user,
@@ -243,6 +274,9 @@ public final class SwarmViewModel {
                         tlsFingerprint: peer.tlsFingerprint,
                         publicKeyBase64: peer.publicKeyBase64
                     )
+                    if let alternates = peer.alternateHosts, !alternates.isEmpty {
+                        discovery.restoreAlternatePaths(nodeID: peer.id, hosts: alternates, port: peer.port)
+                    }
                 }
                 if !saved.peers.isEmpty {
                     loadedFeed.insert(
@@ -295,7 +329,9 @@ public final class SwarmViewModel {
     }
 
     public var availableLinks: [LinkType] {
-        let present = Set(plan.visibleNodes.map(\.linkType))
+        // Show the paths actually in use to linked peers (falls back with them); solo Mac shows its own link.
+        let remotes = plan.visibleNodes.filter { !$0.isLocal && $0.lifecycleState != .offline }
+        let present = Set((remotes.isEmpty ? plan.visibleNodes : remotes).map(\.linkType))
         let ordered: [LinkType] = [.thunderbolt, .ethernet, .wifi]
         let filtered = ordered.filter { present.contains($0) }
         return filtered.isEmpty ? [.ethernet] : filtered
@@ -315,6 +351,13 @@ public final class SwarmViewModel {
             Task { @MainActor in
                 guard let self else { return }
                 self.discoveredPeers = peers
+                // Bonjour service names are legitimate alternate paths for known peers (link fallback candidates).
+                for discovered in peers {
+                    if let known = self.plan.nodes.first(where: { !$0.isLocal && $0.displayName == discovered.displayName }) {
+                        let port = known.port > 0 ? known.port : PeerDiscoveryService.defaultPeerPort
+                        self.discovery.noteAlternatePath(nodeID: known.id, host: discovered.host, port: port)
+                    }
+                }
                 // If Bonjour discovers a known offline peer by displayName, refresh its host if needed and probe
                 var shouldProbe = false
                 for discovered in peers {
@@ -338,6 +381,11 @@ public final class SwarmViewModel {
                 if shouldProbe && !self.fixtureMode && !self.isMeshSyncInFlight {
                     self.broadcastRosterUpdate()
                 }
+            }
+        }
+        discovery.setOnPeerLinkChanged { [weak self] peerID, host, port, linkType in
+            Task { @MainActor in
+                self?.applyPeerPathInUse(peerID: peerID, host: host, port: port, linkType: linkType)
             }
         }
         discovery.setOnPeerEndpointUpdated { [weak self] peerID, host, port in
@@ -686,6 +734,7 @@ public final class SwarmViewModel {
                 let (updated, reconnected) = planner.markNodeOnline(plan: plan, nodeID: peerID)
                 if reconnected {
                     plan = updated
+                    offlineAnnouncedPeers.remove(peerID)
                     statusBanner = "Auto-reconnected \(name) · live telemetry restored"
                     appendFeed(
                         kind: .link,
@@ -706,13 +755,49 @@ public final class SwarmViewModel {
             if misses >= offlineThreshold && plan.nodes[idx].lifecycleState != .offline {
                 let (updated, summary) = planner.markNodeOfflineAndFailover(plan: plan, nodeID: peerID)
                 plan = updated
-                if let summary {
+                // Record the unreachable/OFFLINE transition exactly once.
+                if let summary, !offlineAnnouncedPeers.contains(peerID) {
+                    offlineAnnouncedPeers.insert(peerID)
                     statusBanner = summary
                     appendFeed(kind: .recovery, roleTag: "DOCTOR", message: summary, isAlert: true)
                 }
                 persistFleet()
                 broadcastRosterUpdate()
             }
+        }
+    }
+
+    /// Applies a verified path change (fallback to Ethernet/Wi-Fi, or confirmed return to a preferred path).
+    public func applyPeerPathInUse(peerID: String, host: String, port: UInt16, linkType: LinkType) {
+        guard let idx = plan.nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }),
+              plan.nodes[idx].lifecycleState != .removed else { return }
+        let previousLink = plan.nodes[idx].linkType
+        let name = plan.nodes[idx].displayName
+        var changed = false
+        if !host.isEmpty && plan.nodes[idx].hostAddress != host {
+            plan.nodes[idx].hostAddress = host
+            changed = true
+        }
+        if port > 0 && plan.nodes[idx].port != port {
+            plan.nodes[idx].port = port
+            changed = true
+        }
+        if linkType != .unknown && linkType != .loopback && previousLink != linkType {
+            plan.nodes[idx].linkType = linkType
+            plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: linkType)
+            changed = true
+            if plan.nodes[idx].lifecycleState != .offline {
+                let better = LinkFallbackPolicy.priority(linkType) < LinkFallbackPolicy.priority(previousLink)
+                let fixed = better
+                    ? "\(name) \(linkType.rawValue) path restored · switched back from \(previousLink.rawValue) · peer stays online"
+                    : "\(name) \(previousLink.rawValue) path dropped · fell back to \(linkType.rawValue) · peer stays online"
+                if eventFeed.first?.message != fixed {
+                    appendFeed(kind: .link, roleTag: "DOCTOR", message: fixed)
+                }
+            }
+        }
+        if changed {
+            persistFleet()
         }
     }
 
@@ -729,7 +814,11 @@ public final class SwarmViewModel {
                 return PersistedPeerRecord(
                     node: node,
                     publicKeyBase64: pubKeys[node.id] ?? "",
-                    clusterPSK: ep?.psk ?? fallbackPSK
+                    clusterPSK: ep?.psk ?? fallbackPSK,
+                    alternateHosts: {
+                        let hosts = self.discovery.alternatePaths(for: node.id).map(\.host)
+                        return hosts.isEmpty ? nil : hosts
+                    }()
                 )
             }
         let record = PersistedFleetRecord(

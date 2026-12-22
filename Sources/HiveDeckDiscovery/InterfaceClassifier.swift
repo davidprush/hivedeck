@@ -101,6 +101,32 @@ public enum InterfaceClassifier {
         return preferredLinkType()
     }
 
+    /// Classifies the path actually used to reach a numeric remote IPv4 by local subnet match first,
+    /// then falls back to the NWPath interface name / preferred link.
+    public static func classifyPathInUse(remoteHost: String, interfaceName: String?) -> LinkType {
+        let lower = remoteHost.lowercased()
+        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
+            return .loopback
+        }
+        if let matched = matchInterfaceByIPv4Subnet(remoteIP: remoteHost), matched != .unknown {
+            return matched
+        }
+        return classify(forRemoteHost: remoteHost, interfaceName: interfaceName)
+    }
+
+    /// Link type inferred for an alternate candidate host (subnet match only; unresolved names are .unknown
+    /// until a connection reveals the interface actually used).
+    public static func classifyCandidate(host: String) -> LinkType {
+        let lower = host.lowercased()
+        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
+            return .loopback
+        }
+        if let matched = matchInterfaceByIPv4Subnet(remoteIP: host), matched != .unknown {
+            return matched
+        }
+        return .unknown
+    }
+
     private static func matchInterfaceByIPv4Subnet(remoteIP: String) -> LinkType? {
         var targetAddr = in_addr()
         guard inet_pton(AF_INET, remoteIP, &targetAddr) == 1 else { return nil }

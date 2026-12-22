@@ -199,6 +199,12 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var pinnedPeers: [String: String] = [:] // nodeID -> tlsFingerprint
     private var peerPublicKeys: [String: String] = [:] // nodeID -> publicKeyBase64
     private var peerEndpoints: [String: KnownPeerEndpoint] = [:] // nodeID -> endpoint
+    /// Alternate paths per peer (previously used endpoints, gossiped/advertised hosts, Bonjour names).
+    private var peerCandidates: [String: [PeerPathCandidate]] = [:]
+    /// Link type of the path currently in use per peer.
+    private var peerActiveLink: [String: LinkType] = [:]
+    /// Consecutive confirmations that a more-preferred path is reachable again (anti-flap).
+    private var preferredReturnStreak: [String: Int] = [:]
     private var telemetryProvider: (@Sendable () -> NodeTelemetrySnapshot)?
     private var clusterRosterProvider: (@Sendable () -> ClusterRosterSnapshot)?
     private var onPeerPaired: (@Sendable (SwarmNode) -> ClusterRosterSnapshot?)?
@@ -206,6 +212,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var onPeerTelemetryReceived: (@Sendable (String, NodeTelemetrySnapshot) -> Void)?
     private var onPeerReachabilityChanged: (@Sendable (String, Bool) -> Void)?
     private var onPeerEndpointUpdated: (@Sendable (String, String, UInt16) -> Void)?
+    private var onPeerLinkChanged: (@Sendable (String, String, UInt16, LinkType) -> Void)?
     private var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
     private var discoveredPeers: [DiscoveredPeer] = []
     public private(set) var listeningPort: UInt16 = 0
@@ -246,6 +253,44 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         lock.withLock { self.onPeerEndpointUpdated = handler }
     }
 
+    /// Invoked when the path in use to reach a peer changes (fallback or preferred-path return): nodeID, host, port, linkType.
+    public func setOnPeerLinkChanged(_ handler: @escaping @Sendable (String, String, UInt16, LinkType) -> Void) {
+        lock.withLock { self.onPeerLinkChanged = handler }
+    }
+
+    /// Records an alternate path for a peer. Never invents addresses: callers pass hosts observed on the wire,
+    /// advertised in signed rosters, persisted from earlier sessions, or discovered via Bonjour.
+    public func noteAlternatePath(nodeID: String, host: String, port: UInt16, linkType: LinkType? = nil) {
+        guard nodeID != identity.nodeID, !host.isEmpty, port > 0 else { return }
+        let lower = host.lowercased()
+        guard lower != "localhost" && lower != "127.0.0.1" && lower != "::1" else { return }
+        let kind = linkType ?? InterfaceClassifier.classifyCandidate(host: host)
+        lock.withLock {
+            var list = self.peerCandidates[nodeID] ?? []
+            if let idx = list.firstIndex(where: { $0.host.lowercased() == lower }) {
+                if kind != .unknown { list[idx].linkType = kind }
+                list[idx].port = port
+            } else {
+                list.append(PeerPathCandidate(host: host, port: port, linkType: kind))
+                if list.count > 8 { list.removeFirst(list.count - 8) }
+            }
+            self.peerCandidates[nodeID] = list
+        }
+    }
+
+    public func alternatePaths(for nodeID: String) -> [PeerPathCandidate] {
+        lock.withLock { peerCandidates[nodeID] ?? [] }
+    }
+
+    public func activeLink(for nodeID: String) -> LinkType? {
+        lock.withLock { peerActiveLink[nodeID] }
+    }
+
+    /// Restores previously persisted alternate paths for a peer (after relaunch).
+    public func restoreAlternatePaths(nodeID: String, hosts: [String], port: UInt16) {
+        for h in hosts { noteAlternatePath(nodeID: nodeID, host: h, port: port) }
+    }
+
     public func currentClusterPSK() -> String {
         lock.withLock { clusterPSK }
     }
@@ -281,6 +326,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 pinnedPeers[endpoint.nodeID] = endpoint.tlsFingerprint
             }
         }
+        noteAlternatePath(nodeID: endpoint.nodeID, host: endpoint.host, port: endpoint.port)
     }
 
     public func allKnownEndpoints() -> [KnownPeerEndpoint] {
@@ -296,6 +342,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             peerEndpoints.removeValue(forKey: nodeID)
             pinnedPeers.removeValue(forKey: nodeID)
             peerPublicKeys.removeValue(forKey: nodeID)
+            peerCandidates.removeValue(forKey: nodeID)
+            peerActiveLink.removeValue(forKey: nodeID)
+            preferredReturnStreak.removeValue(forKey: nodeID)
         }
     }
 
@@ -304,6 +353,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             peerEndpoints.removeAll()
             pinnedPeers.removeAll()
             peerPublicKeys.removeAll()
+            peerCandidates.removeAll()
+            peerActiveLink.removeAll()
+            preferredReturnStreak.removeAll()
         }
     }
 
@@ -714,6 +766,24 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             return
         }
 
+        // A different host learned via gossip/roster/inbound is remembered as an alternate path, but must not
+        // clobber the endpoint currently in use (which may be a working fallback path).
+        if let existing, existing.host.lowercased() != resolvedHost.lowercased(), !isLoopbackAddress(existing.host) {
+            noteAlternatePath(nodeID: nodeID, host: resolvedHost, port: port)
+            if port != existing.port {
+                registerPeerEndpoint(KnownPeerEndpoint(
+                    nodeID: nodeID,
+                    host: existing.host,
+                    port: port,
+                    psk: effectivePSK,
+                    tlsFingerprint: tlsFingerprint.isEmpty ? existing.tlsFingerprint : tlsFingerprint
+                ))
+                let cb = lock.withLock { self.onPeerEndpointUpdated }
+                cb?(nodeID, existing.host, port)
+            }
+            return
+        }
+
         let updated = KnownPeerEndpoint(
             nodeID: nodeID,
             host: resolvedHost,
@@ -729,21 +799,51 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         }
     }
 
-    private func syncWithSinglePeer(
+    /// Switches the endpoint in use for a peer to a verified working path and notifies listeners.
+    private func adoptPath(nodeID: String, host: String, port: UInt16, linkType: LinkType, base: KnownPeerEndpoint) {
+        let previous = lock.withLock { peerEndpoints[nodeID] } ?? base
+        if !isLoopbackAddress(previous.host) && previous.host.lowercased() != host.lowercased() {
+            noteAlternatePath(nodeID: nodeID, host: previous.host, port: previous.port, linkType: lock.withLock { peerActiveLink[nodeID] })
+        }
+        registerPeerEndpoint(KnownPeerEndpoint(
+            nodeID: nodeID,
+            host: host,
+            port: port,
+            psk: previous.psk,
+            tlsFingerprint: previous.tlsFingerprint
+        ))
+        lock.withLock {
+            if linkType != .loopback { self.peerActiveLink[nodeID] = linkType }
+        }
+        noteAlternatePath(nodeID: nodeID, host: host, port: port, linkType: linkType == .loopback ? nil : linkType)
+        let cb = lock.withLock { self.onPeerLinkChanged }
+        cb?(nodeID, host, port, linkType)
+    }
+
+    private struct PeerExchangeResult {
+        var ok: Bool
+        var interfaceName: String?
+    }
+
+    /// Performs one authenticated mesh roster/telemetry exchange with a peer over a specific path.
+    private func exchangeWithPeer(
+        host: String,
+        port: UInt16,
         endpoint: KnownPeerEndpoint,
         signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>,
         signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>,
-        listeningPort: UInt16
-    ) async {
-        guard let nwPort = NWEndpoint.Port(rawValue: endpoint.port) else { return }
+        listeningPort: UInt16,
+        timeout: TimeInterval
+    ) async -> PeerExchangeResult {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return PeerExchangeResult(ok: false, interfaceName: nil) }
         let meshSecret = lock.withLock { self.clusterPSK.isEmpty ? endpoint.psk : self.clusterPSK }
         let params = TLSChannelBuilder.makePSKParameters(
             sharedSecret: endpoint.psk,
             identity: TLSChannelBuilder.meshPSKIdentity
         )
-        let conn = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(endpoint.host), port: nwPort), using: params)
+        let conn = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort), using: params)
         do {
-            try await startConnection(conn, timeout: 4.5)
+            try await startConnection(conn, timeout: timeout)
             defer { conn.cancel() }
 
             let msg = PeerWireMessage(
@@ -760,34 +860,144 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 clusterPSK: meshSecret
             )
             try await sendMessage(msg, on: conn)
-            let ack = try await receiveMessage(on: conn, timeout: 4.5)
-            guard ack.kind == .rosterAck else { return }
+            let ack = try await receiveMessage(on: conn, timeout: timeout)
+            guard ack.kind == .rosterAck else { return PeerExchangeResult(ok: false, interfaceName: nil) }
+            // The TLS-PSK handshake authenticates cluster membership; if the reply identifies its node,
+            // it must be the pinned peer we intended to reach.
+            if !ack.nodeID.isEmpty && ack.nodeID != endpoint.nodeID {
+                return PeerExchangeResult(ok: false, interfaceName: nil)
+            }
+            let ifName = conn.currentPath?.availableInterfaces.first?.name
 
             let expectedFP = pinnedFingerprint(for: ack.nodeID) ?? endpoint.tlsFingerprint
-            let reachCB = lock.withLock { self.onPeerReachabilityChanged }
-            reachCB?(endpoint.nodeID, true)
-            if let ackPort = ack.listeningPort, ackPort > 0 {
-                updateEndpointIfValid(
-                    nodeID: endpoint.nodeID,
-                    host: endpoint.host,
-                    port: ackPort,
-                    psk: ack.clusterPSK ?? meshSecret,
-                    tlsFingerprint: expectedFP
-                )
-            }
             if let peerStatus = ack.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
                 let cb = lock.withLock { self.onPeerTelemetryReceived }
-                cb?(ack.nodeID, peerStatus.payload)
+                cb?(endpoint.nodeID, peerStatus.payload)
             }
             if let peerRoster = ack.signedRoster, peerRoster.verify(expectedFingerprint: expectedFP) {
                 importTransitivePins(from: peerRoster.payload, clusterPSK: ack.clusterPSK ?? meshSecret)
                 let cb = lock.withLock { self.onRosterReceived }
                 cb?(peerRoster.payload, false)
             }
+            return PeerExchangeResult(ok: true, interfaceName: ifName)
         } catch {
-            let reachCB = lock.withLock { self.onPeerReachabilityChanged }
-            reachCB?(endpoint.nodeID, false)
+            return PeerExchangeResult(ok: false, interfaceName: nil)
         }
+    }
+
+    private func candidateList(for endpoint: KnownPeerEndpoint) -> [PeerPathCandidate] {
+        lock.withLock { self.peerCandidates[endpoint.nodeID] ?? [] }
+    }
+
+    private func syncWithSinglePeer(
+        endpoint: KnownPeerEndpoint,
+        signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>,
+        signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>,
+        listeningPort: UInt16
+    ) async {
+        guard NWEndpoint.Port(rawValue: endpoint.port) != nil else { return }
+        let reachCB = lock.withLock { self.onPeerReachabilityChanged }
+
+        let primary = await exchangeWithPeer(
+            host: endpoint.host,
+            port: endpoint.port,
+            endpoint: endpoint,
+            signedRoster: signedRoster,
+            signedStatus: signedStatus,
+            listeningPort: listeningPort,
+            timeout: 4.5
+        )
+
+        if primary.ok {
+            let link = InterfaceClassifier.classifyPathInUse(remoteHost: endpoint.host, interfaceName: primary.interfaceName)
+            if link != .loopback {
+                let prev = lock.withLock { () -> LinkType? in
+                    let p = self.peerActiveLink[endpoint.nodeID]
+                    self.peerActiveLink[endpoint.nodeID] = link
+                    return p
+                }
+                if let prev, prev != link {
+                    let cb = lock.withLock { self.onPeerLinkChanged }
+                    cb?(endpoint.nodeID, endpoint.host, endpoint.port, link)
+                }
+            }
+            noteAlternatePath(nodeID: endpoint.nodeID, host: endpoint.host, port: endpoint.port, linkType: link == .loopback ? nil : link)
+            reachCB?(endpoint.nodeID, true)
+            await maybeReturnToPreferredPath(
+                endpoint: endpoint,
+                signedRoster: signedRoster,
+                signedStatus: signedStatus,
+                listeningPort: listeningPort
+            )
+            return
+        }
+
+        // Current path failed: probe the peer's other known paths, Ethernet first, then Wi-Fi.
+        let fallbacks = LinkFallbackPolicy.orderedFallbackCandidates(candidateList(for: endpoint), excludingHost: endpoint.host)
+        for candidate in fallbacks {
+            let attempt = await exchangeWithPeer(
+                host: candidate.host,
+                port: candidate.port,
+                endpoint: endpoint,
+                signedRoster: signedRoster,
+                signedStatus: signedStatus,
+                listeningPort: listeningPort,
+                timeout: 2.0
+            )
+            guard attempt.ok else { continue }
+            var link = InterfaceClassifier.classifyPathInUse(remoteHost: candidate.host, interfaceName: attempt.interfaceName)
+            if link == .unknown || link == .loopback { link = candidate.linkType }
+            lock.withLock { self.preferredReturnStreak[endpoint.nodeID] = 0 }
+            adoptPath(nodeID: endpoint.nodeID, host: candidate.host, port: candidate.port, linkType: link, base: endpoint)
+            reachCB?(endpoint.nodeID, true)
+            return
+        }
+
+        // Every known path failed for this probe; the view model applies the 3-miss hysteresis before OFFLINE.
+        reachCB?(endpoint.nodeID, false)
+    }
+
+    /// When running on a fallback path, switch back to a more-preferred path only after it has been
+    /// confirmed reachable on consecutive probes (prevents flapping).
+    private func maybeReturnToPreferredPath(
+        endpoint: KnownPeerEndpoint,
+        signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>,
+        signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>,
+        listeningPort: UInt16
+    ) async {
+        guard let currentLink = lock.withLock({ self.peerActiveLink[endpoint.nodeID] }) else { return }
+        let preferred = LinkFallbackPolicy.preferredReturnCandidates(
+            candidateList(for: endpoint),
+            currentHost: endpoint.host,
+            currentLink: currentLink
+        )
+        guard !preferred.isEmpty else { return }
+        for candidate in preferred {
+            let attempt = await exchangeWithPeer(
+                host: candidate.host,
+                port: candidate.port,
+                endpoint: endpoint,
+                signedRoster: signedRoster,
+                signedStatus: signedStatus,
+                listeningPort: listeningPort,
+                timeout: 1.5
+            )
+            guard attempt.ok else { continue }
+            let link = InterfaceClassifier.classifyPathInUse(remoteHost: candidate.host, interfaceName: attempt.interfaceName)
+            let confirmedLink = (link == .unknown || link == .loopback) ? candidate.linkType : link
+            guard LinkFallbackPolicy.priority(confirmedLink) < LinkFallbackPolicy.priority(currentLink) else { continue }
+            let streak = lock.withLock { () -> Int in
+                let n = (self.preferredReturnStreak[endpoint.nodeID] ?? 0) + 1
+                self.preferredReturnStreak[endpoint.nodeID] = n
+                return n
+            }
+            if streak >= LinkFallbackPolicy.preferredReturnConfirmations {
+                lock.withLock { self.preferredReturnStreak[endpoint.nodeID] = 0 }
+                adoptPath(nodeID: endpoint.nodeID, host: candidate.host, port: candidate.port, linkType: confirmedLink, base: endpoint)
+            }
+            return
+        }
+        lock.withLock { self.preferredReturnStreak[endpoint.nodeID] = 0 }
     }
 
     private func importTransitivePins(from roster: ClusterRosterSnapshot, clusterPSK: String) {

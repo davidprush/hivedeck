@@ -105,7 +105,7 @@ HiveDeck classifies each peer link as Thunderbolt, Ethernet, Wi-Fi, loopback, or
 ## Build from source
 
 ```zsh
-git clone https://github.com/davidprush/hivedeck.git
+git clone https://github.com/<owner>/hivedeck.git
 cd hivedeck
 
 # Build and test (use -j 2 on machines with limited memory)
@@ -199,4 +199,4 @@ The default model catalog points to community-converted MLX models published by 
 
 ## Author
 
-Created by **David P. Rush** ([@davidprush](https://github.com/davidprush)).
+Created by **David P. Rush**.

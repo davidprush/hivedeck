@@ -197,6 +197,19 @@ public extension SwarmPlan {
                     if !node.isLocal && prev.lifecycleState == .active && node.lifecycleState == .offline {
                         node.lifecycleState = .active
                     }
+                    // Reachability is owned by local authenticated probes: roster gossip must not resurrect a
+                    // peer this Mac has marked OFFLINE (that caused repeated OFFLINE/reconnect feed entries).
+                    if !node.isLocal && prev.lifecycleState == .offline && node.lifecycleState != .removed {
+                        node.lifecycleState = .offline
+                    }
+                    // Keep the locally observed link in use (e.g. an Ethernet/Wi-Fi fallback) rather than a
+                    // remote snapshot's view of the path.
+                    if !node.isLocal {
+                        node.linkType = prev.linkType
+                        if !prev.hostAddress.isEmpty && prev.hostAddress.lowercased() != "localhost" {
+                            node.hostAddress = prev.hostAddress
+                        }
+                    }
                     if node.isLocal && prev.telemetry.memoryUsedGB > 0 && prev.telemetry.timestamp >= node.telemetry.timestamp {
                         node.telemetry = prev.telemetry
                     } else if node.telemetry.memoryUsedGB <= 0 && prev.telemetry.memoryUsedGB > 0 {
@@ -240,9 +253,8 @@ public extension SwarmPlan {
             for member in roster.members {
                 if let idx = updatedNodes.firstIndex(where: { $0.id == member.nodeID }) {
                     if updatedNodes[idx].id != localNodeID {
-                        if updatedNodes[idx].lifecycleState == .offline && member.lifecycleState != .offline && member.lifecycleState != .removed {
-                            updatedNodes[idx].lifecycleState = member.lifecycleState
-                        }
+                        // Do not resurrect a locally OFFLINE peer from gossip; only authenticated contact
+                        // (probe ack / inbound signed status) brings it back online.
                         let incomingHasRealMem = member.telemetry.memoryUsedGB > 0
                         let localMissingMem = updatedNodes[idx].telemetry.memoryUsedGB <= 0
                         if incomingHasRealMem && (localMissingMem || member.telemetry.timestamp >= updatedNodes[idx].telemetry.timestamp) {
