@@ -236,6 +236,11 @@ public struct FleetNodeCardView: View {
                         .foregroundStyle(palette.textMuted)
                         .lineLimit(1)
                 } else {
+                    if node.isLocal {
+                        Text("LOCAL")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(palette.textMuted)
+                    }
                     LinkBadgeView(linkType: node.linkType, palette: palette, compact: compact)
                     if compact && !displayFootnote.isEmpty {
                         Text("· " + displayFootnote)

@@ -108,10 +108,30 @@ public enum InterfaceClassifier {
         if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
             return .loopback
         }
+        // The NWConnection path names the local interface actually carrying this connection's traffic.
+        if let name = interfaceName {
+            let viaPath = classify(interfaceName: name)
+            if viaPath != .unknown && viaPath != .loopback {
+                return viaPath
+            }
+        }
         if let matched = matchInterfaceByIPv4Subnet(remoteIP: remoteHost), matched != .unknown {
             return matched
         }
         return classify(forRemoteHost: remoteHost, interfaceName: interfaceName)
+    }
+
+    /// True when at least one up, running local interface of this link type exists.
+    public static func isLinkUp(_ link: LinkType) -> Bool {
+        activeInterfaces().contains { $0.linkType == link }
+    }
+
+    /// Best remaining non-loopback link when a preferred interface is gone (Ethernet before Wi-Fi).
+    public static func bestAvailableLink(excluding excluded: LinkType? = nil) -> LinkType? {
+        let active = activeInterfaces().filter { $0.linkType != .loopback && $0.linkType != excluded }
+        let order: [LinkType] = [.thunderbolt, .ethernet, .wifi]
+        for link in order where active.contains(where: { $0.linkType == link }) { return link }
+        return active.first?.linkType
     }
 
     /// Link type inferred for an alternate candidate host (subnet match only; unresolved names are .unknown

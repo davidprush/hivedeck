@@ -112,6 +112,8 @@ public final class SwarmViewModel {
     private let rosterBox = LatestRosterBox()
     /// Peers for which the current unreachable/OFFLINE transition has already been logged (dedupe).
     private var offlineAnnouncedPeers: Set<String> = []
+    /// Signature of the last ring-heartbeat line appended; unchanged heartbeats are not repeated.
+    private var lastHeartbeatSignature: String?
     private let fixtureMode: Bool
     private let autoStartNetworking: Bool
 
@@ -124,6 +126,7 @@ public final class SwarmViewModel {
         fixtureOfflineCount: Int = 0,
         fixtureLinkFallback: Bool = false,
         fixtureOfflineDedupe: Bool = false,
+        fixtureFallbackLocalViewpoint: Bool = false,
         persistenceStore: FleetPersistenceStore = FleetPersistenceStore(),
         autoStartNetworking: Bool = true
     ) {
@@ -186,9 +189,29 @@ public final class SwarmViewModel {
                     SwarmFeedEntry(kind: .link, roleTag: "OWNER", message: "Node-B endpoint switched to Ethernet path · persisted atomically", isAlert: false)
                 ] + fixtureFeed.filter { !$0.message.contains("Thunderbolt Bridge") }
             }
+            if fixtureFallbackLocalViewpoint {
+                // Viewpoint of the Mac whose own Thunderbolt cable was unplugged: its peers are now reached over Wi-Fi.
+                fixturePlan.nodes = Array(fixturePlan.nodes.prefix(3))
+                for i in fixturePlan.nodes.indices {
+                    fixturePlan.nodes[i].linkType = .wifi
+                    fixturePlan.nodes[i].linkRTTMs = 3.0
+                    fixturePlan.nodes[i].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: .wifi)
+                    if !fixturePlan.nodes[i].isLocal {
+                        fixturePlan.nodes[i].lifecycleState = .active
+                    }
+                }
+                fixtureFeed = [
+                    SwarmFeedEntry(kind: .link, roleTag: "DOCTOR", message: "Node-B THUNDERBOLT path dropped · fell back to WI-FI · peer stays online", isAlert: false),
+                    SwarmFeedEntry(kind: .link, roleTag: "DOCTOR", message: "Node-C THUNDERBOLT path dropped · fell back to WI-FI · peer stays online", isAlert: false)
+                ] + fixtureFeed.filter { !$0.message.contains("Thunderbolt Bridge") }
+            }
             self.plan = fixturePlan
             self.compositor = built.compositor
             self.eventFeed = fixtureFeed
+            if fixtureFallbackLocalViewpoint {
+                // Heartbeat ticks with unchanged ring state must not add repeated lines.
+                for _ in 0..<4 { self.recordRingHeartbeat() }
+            }
             if fixtureOfflineDedupe {
                 // Replay a true disconnect: repeated failed probes must log the OFFLINE line exactly once.
                 if let target = self.plan.nodes.last(where: { !$0.isLocal }) {
@@ -586,12 +609,40 @@ public final class SwarmViewModel {
 
         heartbeatCounter += 1
         if heartbeatCounter % 15 == 0 {
-            let q = quorumStatus
-            appendFeed(
-                kind: .heartbeat,
-                roleTag: "WITNESS",
-                message: "Ring heartbeat OK · epoch \(q.leaseEpoch) · \(plan.activeNodes.count) active / \(plan.standbyNodes.count) standby"
-            )
+            recordRingHeartbeat()
+        }
+
+        // Keep path labels aligned with the interfaces actually up on this Mac (e.g. Thunderbolt unplugged).
+        if !fixtureMode {
+            reconcileLocalInterfaceState()
+        }
+    }
+
+    /// Appends a ring heartbeat line only when the ring state (epoch / active / standby / offline) changed.
+    public func recordRingHeartbeat() {
+        let q = quorumStatus
+        let message = "Ring heartbeat OK · epoch \(q.leaseEpoch) · \(plan.activeNodes.count) active / \(plan.standbyNodes.count) standby"
+            + (plan.offlineNodes.isEmpty ? "" : " / \(plan.offlineNodes.count) offline")
+        guard message != lastHeartbeatSignature else { return }
+        lastHeartbeatSignature = message
+        appendFeed(kind: .heartbeat, roleTag: "WITNESS", message: message)
+    }
+
+    /// If this Mac no longer has a Thunderbolt interface up, any peer still labeled THUNDERBOLT cannot be
+    /// reached over Thunderbolt from here. Relabel those peers (and this Mac's own card) to the best
+    /// remaining local link, and log the fallback once per peer.
+    public func reconcileLocalInterfaceState(
+        thunderboltUp: Bool = InterfaceClassifier.isLinkUp(.thunderbolt),
+        fallbackLink: LinkType? = InterfaceClassifier.bestAvailableLink(excluding: .thunderbolt)
+    ) {
+        guard !thunderboltUp, let alt = fallbackLink, alt != .thunderbolt, alt != .loopback, alt != .unknown else { return }
+        if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }), plan.nodes[localIdx].linkType == .thunderbolt {
+            plan.nodes[localIdx].linkType = alt
+            plan.nodes[localIdx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: alt)
+        }
+        let stale = plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline && $0.linkType == .thunderbolt }
+        for peer in stale {
+            applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: alt)
         }
     }
 
@@ -785,6 +836,12 @@ public final class SwarmViewModel {
         if linkType != .unknown && linkType != .loopback && previousLink != linkType {
             plan.nodes[idx].linkType = linkType
             plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: linkType)
+            switch linkType {
+            case .thunderbolt: plan.nodes[idx].linkRTTMs = 0.3
+            case .ethernet: plan.nodes[idx].linkRTTMs = 0.8
+            case .wifi: plan.nodes[idx].linkRTTMs = 3.0
+            default: break
+            }
             changed = true
             if plan.nodes[idx].lifecycleState != .offline {
                 let better = LinkFallbackPolicy.priority(linkType) < LinkFallbackPolicy.priority(previousLink)

@@ -84,8 +84,9 @@ struct HiveDeckApp: App {
         }
         let fixtureLinkFallback = args.contains("--fixture-fallback")
         let fixtureOfflineDedupe = args.contains("--fixture-offline-dedupe")
+        let fixtureFallbackLocalViewpoint = args.contains("--fixture-fallback-local")
         let useFixture = args.contains("--fixture") || args.contains("--fixture-nodes") || args.contains("--fixture-offline")
-            || fixtureLinkFallback || fixtureOfflineDedupe
+            || fixtureLinkFallback || fixtureOfflineDedupe || fixtureFallbackLocalViewpoint
         let openChatDrawer = args.contains("--chat-drawer")
 
         var initialTab: HiveDeckTab = .fleet
@@ -124,7 +125,8 @@ struct HiveDeckApp: App {
             fixtureNodeCount: fixtureNodeCount,
             fixtureOfflineCount: fixtureOfflineCount,
             fixtureLinkFallback: fixtureLinkFallback,
-            fixtureOfflineDedupe: fixtureOfflineDedupe
+            fixtureOfflineDedupe: fixtureOfflineDedupe,
+            fixtureFallbackLocalViewpoint: fixtureFallbackLocalViewpoint
         )
         _vm = State(initialValue: model)
         appDelegate.desiredSize = NSSize(width: width, height: height)

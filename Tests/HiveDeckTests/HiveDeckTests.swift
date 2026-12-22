@@ -1074,4 +1074,96 @@ struct HiveDeckTestSuite {
         // (A fresh drop right after reconnect is intentionally ignored by the 5 s authenticated-contact grace window.)
         #expect(vm.eventFeed.filter { $0.message.contains("Node-C") && $0.message.contains("OFFLINE") }.count == 1)
     }
+
+    // MARK: - Pass 9: unplugged Mac relabels paths, logs fallback once, heartbeat dedupe
+
+    @MainActor
+    private func makePass9ViewModel(_ tag: String) -> (SwarmViewModel, URL) {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-\(tag)-\(UUID().uuidString)", isDirectory: true)
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        for (id, name) in [("peer-p9-b", "Node-B"), ("peer-p9-c", "Node-C")] {
+            vm.plan.nodes.append(SwarmNode(
+                id: id,
+                displayName: name,
+                chipName: "Apple Silicon · 16 GB",
+                memoryTotalGB: 16,
+                hostAddress: "\(id).invalid",
+                port: 47821,
+                linkType: .thunderbolt,
+                linkRTTMs: 0.2,
+                linkGoodputGbps: 20.0,
+                computeRole: .shardedWorker,
+                lifecycleState: .active,
+                isLocal: false
+            ))
+        }
+        if let l = vm.plan.nodes.firstIndex(where: { $0.isLocal }) {
+            vm.plan.nodes[l].linkType = .thunderbolt
+        }
+        return (vm, tempDir)
+    }
+
+    @Test("Pass 9: Mac whose Thunderbolt was unplugged updates its own header LINKS and peer LINK labels after fallback")
+    @MainActor
+    func testUnpluggedMacUpdatesOwnHeaderAndPeerLinksAfterFallback() throws {
+        let (vm, dir) = makePass9ViewModel("p9-relabel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(vm.availableLinks == [.thunderbolt])
+
+        // Thunderbolt interface on this Mac is gone; Wi-Fi remains.
+        vm.reconcileLocalInterfaceState(thunderboltUp: false, fallbackLink: .wifi)
+
+        for peer in vm.plan.nodes.filter({ !$0.isLocal }) {
+            #expect(peer.linkType == .wifi)
+            #expect(peer.isOffline == false)
+            #expect(peer.linkGoodputGbps < 20.0)
+        }
+        #expect(vm.plan.nodes.first(where: { $0.isLocal })!.linkType == .wifi)
+        #expect(vm.availableLinks == [.wifi])
+        #expect(!vm.availableLinks.contains(.thunderbolt))
+
+        // Thunderbolt still up: nothing is relabeled.
+        let (vm2, dir2) = makePass9ViewModel("p9-keep")
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        vm2.reconcileLocalInterfaceState(thunderboltUp: true, fallbackLink: .wifi)
+        #expect(vm2.availableLinks == [.thunderbolt])
+    }
+
+    @Test("Pass 9: unplugged Mac logs the fallback line once per peer in its own feed")
+    @MainActor
+    func testUnpluggedMacLogsFallbackOnce() throws {
+        let (vm, dir) = makePass9ViewModel("p9-log")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for _ in 0..<6 {
+            vm.reconcileLocalInterfaceState(thunderboltUp: false, fallbackLink: .wifi)
+        }
+        // Same observation arriving again from the connection path must not duplicate the line.
+        vm.applyPeerPathInUse(peerID: "peer-p9-b", host: "peer-p9-b.invalid", port: 47821, linkType: .wifi)
+        let bLines = vm.eventFeed.filter { $0.message.contains("Node-B THUNDERBOLT path dropped · fell back to WI-FI") }
+        let cLines = vm.eventFeed.filter { $0.message.contains("Node-C THUNDERBOLT path dropped · fell back to WI-FI") }
+        #expect(bLines.count == 1)
+        #expect(cLines.count == 1)
+    }
+
+    @Test("Pass 9: unchanged ring heartbeats are not appended, but a ring state change still logs")
+    @MainActor
+    func testHeartbeatRepeatsNotAppendedButStateChangeLogs() throws {
+        let (vm, dir) = makePass9ViewModel("p9-hb")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for _ in 0..<5 { vm.recordRingHeartbeat() }
+        #expect(vm.eventFeed.filter { $0.message.hasPrefix("Ring heartbeat OK") }.count == 1)
+
+        // Real events still log between heartbeats.
+        vm.handlePeerReachability(peerID: "peer-p9-c", reachable: false)
+        vm.handlePeerReachability(peerID: "peer-p9-c", reachable: false)
+        vm.handlePeerReachability(peerID: "peer-p9-c", reachable: false)
+        #expect(vm.eventFeed.filter { $0.message.contains("Node-C") && $0.message.contains("offline") || $0.message.contains("Node-C") && $0.message.contains("OFFLINE") }.count == 1)
+
+        for _ in 0..<3 { vm.recordRingHeartbeat() }
+        let hb = vm.eventFeed.filter { $0.message.hasPrefix("Ring heartbeat OK") }
+        #expect(hb.count == 2)
+        #expect(hb.first?.message.contains("offline") == true)
+    }
 }

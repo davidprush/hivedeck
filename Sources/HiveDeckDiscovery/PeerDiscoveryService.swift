@@ -213,6 +213,10 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var onPeerReachabilityChanged: (@Sendable (String, Bool) -> Void)?
     private var onPeerEndpointUpdated: (@Sendable (String, String, UInt16) -> Void)?
     private var onPeerLinkChanged: (@Sendable (String, String, UInt16, LinkType) -> Void)?
+    /// Last link type reported to listeners per peer (so the very first observation is reported too).
+    private var peerReportedLink: [String: LinkType] = [:]
+    /// Links observed on authenticated inbound connections, keyed by peer nodeID.
+    private var inboundObservedLink: [String: (link: LinkType, at: Date)] = [:]
     private var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
     private var discoveredPeers: [DiscoveredPeer] = []
     public private(set) var listeningPort: UInt16 = 0
@@ -256,6 +260,17 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     /// Invoked when the path in use to reach a peer changes (fallback or preferred-path return): nodeID, host, port, linkType.
     public func setOnPeerLinkChanged(_ handler: @escaping @Sendable (String, String, UInt16, LinkType) -> Void) {
         lock.withLock { self.onPeerLinkChanged = handler }
+    }
+
+    /// Reports the link actually carrying traffic to a peer whenever it differs from the last reported value.
+    private func reportLinkInUse(nodeID: String, host: String, port: UInt16, link: LinkType) {
+        guard link != .loopback, link != .unknown else { return }
+        let (changed, cb) = lock.withLock { () -> (Bool, (@Sendable (String, String, UInt16, LinkType) -> Void)?) in
+            let prev = self.peerReportedLink[nodeID]
+            self.peerReportedLink[nodeID] = link
+            return (prev != link, self.onPeerLinkChanged)
+        }
+        if changed { cb?(nodeID, host, port, link) }
     }
 
     /// Records an alternate path for a peer. Never invents addresses: callers pass hosts observed on the wire,
@@ -813,7 +828,10 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             tlsFingerprint: previous.tlsFingerprint
         ))
         lock.withLock {
-            if linkType != .loopback { self.peerActiveLink[nodeID] = linkType }
+            if linkType != .loopback {
+                self.peerActiveLink[nodeID] = linkType
+                self.peerReportedLink[nodeID] = linkType
+            }
         }
         noteAlternatePath(nodeID: nodeID, host: host, port: port, linkType: linkType == .loopback ? nil : linkType)
         let cb = lock.withLock { self.onPeerLinkChanged }
@@ -909,17 +927,26 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         )
 
         if primary.ok {
-            let link = InterfaceClassifier.classifyPathInUse(remoteHost: endpoint.host, interfaceName: primary.interfaceName)
+            var link = InterfaceClassifier.classifyPathInUse(remoteHost: endpoint.host, interfaceName: primary.interfaceName)
+            // A Thunderbolt path cannot carry traffic once this Mac's Thunderbolt interface is down.
+            if link == .thunderbolt && !InterfaceClassifier.isLinkUp(.thunderbolt),
+               let alt = InterfaceClassifier.bestAvailableLink(excluding: .thunderbolt) {
+                link = alt
+            }
+            // If the peer recently reached us over another interface (e.g. it lost Thunderbolt and came in via Wi-Fi),
+            // prefer that observed inbound path when it is the one actually up.
+            if let inbound = lock.withLock({ self.inboundObservedLink[endpoint.nodeID] }),
+               Date().timeIntervalSince(inbound.at) < 12.0,
+               inbound.link != .loopback, inbound.link != .unknown {
+                if link == .thunderbolt && inbound.link != .thunderbolt && !InterfaceClassifier.isLinkUp(.thunderbolt) {
+                    link = inbound.link
+                } else if link == .unknown {
+                    link = inbound.link
+                }
+            }
             if link != .loopback {
-                let prev = lock.withLock { () -> LinkType? in
-                    let p = self.peerActiveLink[endpoint.nodeID]
-                    self.peerActiveLink[endpoint.nodeID] = link
-                    return p
-                }
-                if let prev, prev != link {
-                    let cb = lock.withLock { self.onPeerLinkChanged }
-                    cb?(endpoint.nodeID, endpoint.host, endpoint.port, link)
-                }
+                lock.withLock { self.peerActiveLink[endpoint.nodeID] = link }
+                reportLinkInUse(nodeID: endpoint.nodeID, host: endpoint.host, port: endpoint.port, link: link)
             }
             noteAlternatePath(nodeID: endpoint.nodeID, host: endpoint.host, port: endpoint.port, linkType: link == .loopback ? nil : link)
             reachCB?(endpoint.nodeID, true)
@@ -1057,6 +1084,25 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     reachCB?(first.nodeID, true)
                     let cb = lock.withLock { self.onPeerTelemetryReceived }
                     cb?(first.nodeID, peerStatus.payload)
+
+                    // Observe the local interface that accepted this authenticated inbound connection.
+                    let inboundIf = conn.currentPath?.availableInterfaces.first?.name
+                    let remoteAddr = remoteHostString(from: conn) ?? inboundHost
+                    var inboundLink = InterfaceClassifier.classifyPathInUse(remoteHost: remoteAddr, interfaceName: inboundIf)
+                    if inboundLink == .thunderbolt && !InterfaceClassifier.isLinkUp(.thunderbolt),
+                       let alt = InterfaceClassifier.bestAvailableLink(excluding: .thunderbolt) {
+                        inboundLink = alt
+                    }
+                    if inboundLink != .loopback && inboundLink != .unknown && !first.nodeID.isEmpty && first.nodeID != identity.nodeID {
+                        lock.withLock { self.inboundObservedLink[first.nodeID] = (inboundLink, Date()) }
+                        let ep = lock.withLock { self.peerEndpoints[first.nodeID] }
+                        reportLinkInUse(
+                            nodeID: first.nodeID,
+                            host: ep?.host ?? inboundHost,
+                            port: ep?.port ?? (first.listeningPort ?? 0),
+                            link: inboundLink
+                        )
+                    }
                 }
                 if let incomingRoster = first.signedRoster, incomingRoster.verify(expectedFingerprint: expectedFP) {
                     importTransitivePins(from: incomingRoster.payload, clusterPSK: effectivePSK)
