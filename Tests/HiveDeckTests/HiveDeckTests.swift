@@ -822,4 +822,129 @@ struct HiveDeckTestSuite {
         #expect(cReloaded.computeRole == .standby)
         #expect(cReloaded.resilience == ResilienceFlags(owner: false, doctor: false, witness: false))
     }
+
+    // MARK: - 17. Pass 7: Remove -> Clean Unenroll on B & C -> Re-pair Restores Full 3-Node Swarm
+
+    @Test("Pass 7: Removing B & C from A cleanly unenrolls B & C to solo 1-Mac swarms (preserving localNode) and re-pairing restores full 3-node swarm")
+    @MainActor
+    func testRemoveUnenrollsPeersCleanlyAndRePairRestoresFullThreeNodeSwarm() async throws {
+        let baseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-pass7-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+
+        let storeA = FleetPersistenceStore(storeURL: baseDir.appendingPathComponent("nodeA/fleet.json"))
+        let storeB = FleetPersistenceStore(storeURL: baseDir.appendingPathComponent("nodeB/fleet.json"))
+        let storeC = FleetPersistenceStore(storeURL: baseDir.appendingPathComponent("nodeC/fleet.json"))
+
+        let vmA = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeA, autoStartNetworking: true)
+        let vmB = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeB, autoStartNetworking: true)
+        let vmC = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeC, autoStartNetworking: true)
+        defer {
+            vmA.stopTimers()
+            vmB.stopTimers()
+            vmC.stopTimers()
+        }
+
+        for _ in 0..<50 {
+            if vmA.listeningPort > 0 && vmB.listeningPort > 0 && vmC.listeningPort > 0 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(vmA.listeningPort > 0 && vmB.listeningPort > 0 && vmC.listeningPort > 0)
+
+        // 1. Pair B and C from A -> verify all 3 have 3 nodes and each has its own isLocal == true node
+        vmA.manualHost = "127.0.0.1"
+        vmA.manualPort = "\(vmB.listeningPort)"
+        vmA.manualCode = vmB.pairingCode
+        vmA.pairManually()
+        for _ in 0..<60 {
+            if vmA.plan.visibleNodes.count == 2 && vmB.plan.visibleNodes.count == 2 && !vmA.isPairingInFlight { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        vmA.manualHost = "127.0.0.1"
+        vmA.manualPort = "\(vmC.listeningPort)"
+        vmA.manualCode = vmC.pairingCode
+        vmA.pairManually()
+        for _ in 0..<80 {
+            if vmA.plan.visibleNodes.count == 3 && vmB.plan.visibleNodes.count == 3 && vmC.plan.visibleNodes.count == 3 && !vmA.isPairingInFlight { break }
+            if vmA.plan.visibleNodes.count == 3 { vmA.broadcastRosterUpdate() }
+            try await Task.sleep(for: .milliseconds(120))
+        }
+
+        #expect(vmA.plan.visibleNodes.count == 3)
+        #expect(vmB.plan.visibleNodes.count == 3)
+        #expect(vmC.plan.visibleNodes.count == 3)
+        #expect(vmA.plan.visibleNodes.contains(where: { $0.id == vmA.identity.nodeID && $0.isLocal }))
+        #expect(vmB.plan.visibleNodes.contains(where: { $0.id == vmB.identity.nodeID && $0.isLocal }))
+        #expect(vmC.plan.visibleNodes.contains(where: { $0.id == vmC.identity.nodeID && $0.isLocal }))
+
+        // 2. Remove B and C from A -> A has [A] only; B unenrolls cleanly to [B] only (epoch 1); C unenrolls cleanly to [C] only (epoch 1)
+        let bID = vmB.identity.nodeID
+        let cID = vmC.identity.nodeID
+        vmA.requestRemove(nodeID: bID)
+        vmA.confirmPendingPreview()
+        vmA.requestRemove(nodeID: cID)
+        vmA.confirmPendingPreview()
+
+        for _ in 0..<60 {
+            if vmA.plan.visibleNodes.count == 1 && vmB.plan.visibleNodes.count == 1 && vmC.plan.visibleNodes.count == 1 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        // Verify A has ONLY [A]
+        #expect(vmA.plan.visibleNodes.map(\.id) == [vmA.identity.nodeID])
+        #expect(vmA.plan.visibleNodes.first?.isLocal == true)
+
+        // Verify B unenrolled cleanly to ONLY [B] (never [A]!), revision == 1, solo Coordinator+Owner+Doctor+Witness
+        #expect(vmB.plan.visibleNodes.map(\.id) == [bID])
+        #expect(vmB.plan.visibleNodes.first?.isLocal == true)
+        #expect(vmB.plan.visibleNodes.first?.computeRole == .coordinator)
+        #expect(vmB.plan.visibleNodes.first?.resilience == ResilienceFlags(owner: true, doctor: true, witness: true))
+        #expect(vmB.plan.revision == 1)
+
+        // Verify C unenrolled cleanly to ONLY [C] (never [A]!), revision == 1, solo Coordinator+Owner+Doctor+Witness
+        #expect(vmC.plan.visibleNodes.map(\.id) == [cID])
+        #expect(vmC.plan.visibleNodes.first?.isLocal == true)
+        #expect(vmC.plan.visibleNodes.first?.computeRole == .coordinator)
+        #expect(vmC.plan.visibleNodes.first?.resilience == ResilienceFlags(owner: true, doctor: true, witness: true))
+        #expect(vmC.plan.revision == 1)
+
+        // Let PSK rotation settle briefly before re-pairing
+        try await Task.sleep(for: .milliseconds(250))
+
+        // 3. Re-pair B and C from A -> all 3 converge back to [A, B, C] with localNode intact and 0 overwrites back to 1 Mac
+        vmA.manualHost = "127.0.0.1"
+        vmA.manualPort = "\(vmB.listeningPort)"
+        vmA.manualCode = vmB.pairingCode
+        vmA.pairManually()
+        for _ in 0..<60 {
+            if vmA.plan.visibleNodes.count == 2 && vmB.plan.visibleNodes.count == 2 && !vmA.isPairingInFlight { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(vmA.plan.visibleNodes.count == 2)
+        #expect(vmB.plan.visibleNodes.count == 2)
+
+        vmA.manualHost = "127.0.0.1"
+        vmA.manualPort = "\(vmC.listeningPort)"
+        vmA.manualCode = vmC.pairingCode
+        vmA.pairManually()
+        for _ in 0..<80 {
+            if vmA.plan.visibleNodes.count == 3 && vmB.plan.visibleNodes.count == 3 && vmC.plan.visibleNodes.count == 3 && !vmA.isPairingInFlight { break }
+            if vmA.plan.visibleNodes.count == 3 { vmA.broadcastRosterUpdate() }
+            try await Task.sleep(for: .milliseconds(120))
+        }
+
+        // Wait 2 seconds to ensure no stale 1-Mac roster wipes C or B back off A
+        try await Task.sleep(for: .seconds(2))
+
+        #expect(vmA.plan.visibleNodes.count == 3)
+        #expect(vmB.plan.visibleNodes.count == 3)
+        #expect(vmC.plan.visibleNodes.count == 3)
+        #expect(vmA.plan.visibleNodes.contains(where: { $0.id == vmA.identity.nodeID && $0.isLocal }))
+        #expect(vmB.plan.visibleNodes.contains(where: { $0.id == bID && $0.isLocal }))
+        #expect(vmC.plan.visibleNodes.contains(where: { $0.id == cID && $0.isLocal }))
+        #expect(vmA.plan.visibleNodes.allSatisfy { $0.linkType != .unknown })
+    }
 }

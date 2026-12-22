@@ -115,6 +115,14 @@ public struct ClusterRosterSnapshot: Codable, Equatable, Sendable {
     public var members: [ClusterRosterMember]
     public var updatedAt: Date
 
+    /// Returns true if this roster omits `localNodeID` (or marks it .removed), indicating unenrollment.
+    public func excludesLocalNode(_ localNodeID: String) -> Bool {
+        guard let entry = members.first(where: { $0.nodeID == localNodeID }) else {
+            return true
+        }
+        return entry.lifecycleState == .removed
+    }
+
     public init(
         clusterID: String,
         epoch: Int,
@@ -152,7 +160,7 @@ public extension SwarmPlan {
             modelID: modelID,
             estimatedModelGB: estimatedModelGB,
             distributionMode: distributionMode,
-            members: nodes.map { ClusterRosterMember(from: $0, publicKeyBase64: publicKeys[$0.id] ?? "") },
+            members: visibleNodes.map { ClusterRosterMember(from: $0, publicKeyBase64: publicKeys[$0.id] ?? "") },
             updatedAt: updatedAt
         )
     }
@@ -177,10 +185,12 @@ public extension SwarmPlan {
             var mergedNodes: [SwarmNode] = []
             for member in roster.members {
                 var node = member.toSwarmNode(localNodeID: localNodeID)
-                // Local node is always online; a remote peer's stale snapshot must never mark this Mac OFFLINE.
-                if node.isLocal && node.lifecycleState == .offline {
+                // Hard invariant: local node must NEVER be dropped, removed, or marked offline by a remote snapshot.
+                if node.isLocal && (node.lifecycleState == .offline || node.lifecycleState == .removed) {
                     node.lifecycleState = existingByID[node.id]?.lifecycleState ?? .active
-                    if node.lifecycleState == .offline { node.lifecycleState = .active }
+                    if node.lifecycleState == .offline || node.lifecycleState == .removed {
+                        node.lifecycleState = .active
+                    }
                 }
                 if let prev = existingByID[node.id] {
                     // Reachability is determined by local probes/traffic; never regress a live active peer to OFFLINE from another peer's stale snapshot.

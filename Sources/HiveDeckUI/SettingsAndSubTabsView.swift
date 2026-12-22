@@ -365,6 +365,30 @@ public struct SettingsTabView: View {
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(p.green)
                 }
+                Divider().overlay(p.border)
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Local Fleet State")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Text("Clear saved peers, rotate cluster key, and return this Mac to solo mode")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(p.textMuted)
+                    }
+                    Spacer()
+                    Button {
+                        vm.resetLocalFleet()
+                    } label: {
+                        Text("Reset Local Fleet")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(p.red)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(p.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.red.opacity(0.55), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             .padding(14)
             .background(p.card, in: RoundedRectangle(cornerRadius: 10))

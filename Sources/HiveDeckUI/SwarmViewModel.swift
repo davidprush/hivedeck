@@ -360,11 +360,13 @@ public final class SwarmViewModel {
             guard let self else { return nil }
             let sem = DispatchSemaphore(value: 0)
             Task { @MainActor in
+                let wasMultiNode = self.plan.visibleNodes.count >= 2
                 if let idx = self.plan.nodes.firstIndex(where: { $0.id == newNode.id }) {
                     self.plan.nodes[idx].telemetry = newNode.telemetry
                     self.plan.nodes[idx].lastSeen = Date()
                     self.plan.nodes[idx].port = newNode.port
                     self.plan.nodes[idx].hostAddress = newNode.hostAddress
+                    self.plan.nodes[idx].lifecycleState = .active
                 } else {
                     var nodeToAdd = newNode
                     // Host keeps Coordinator + Owner; joining Mac gets Sharded Worker (never duplicate Coordinator)
@@ -373,7 +375,9 @@ public final class SwarmViewModel {
                     self.plan.nodes.append(nodeToAdd)
                 }
                 self.plan.distributionMode = .pipeline
-                self.plan.revision += 1
+                if wasMultiNode {
+                    self.plan.revision += 1
+                }
                 self.plan.updatedAt = Date()
                 self.appendFeed(kind: .link, roleTag: "OWNER", message: "Paired \(newNode.displayName) (TLS pinned · \(newNode.linkType.rawValue)) · gossiping cluster roster (epoch \(self.plan.revision))")
                 self.persistFleet()
@@ -386,12 +390,27 @@ public final class SwarmViewModel {
         discovery.setOnRosterReceived { [weak self] incomingRoster, forceAdopt in
             Task { @MainActor in
                 guard let self else { return }
+                // Hard invariant: if a higher-epoch authenticated roster omits this Mac, we were removed/unenrolled.
+                // Never adopt the sender's node list without self — cleanly unenroll to a solo 1-Mac swarm!
+                if !forceAdopt && incomingRoster.epoch > self.plan.revision && incomingRoster.excludesLocalNode(self.identity.nodeID) {
+                    self.unenrollToSolo(reason: "Unenrolled from remote swarm · running solo")
+                    return
+                }
                 let prevPlan = self.plan
                 let prevCount = prevPlan.visibleNodes.count
                 if forceAdopt || incomingRoster.epoch > prevPlan.revision {
                     self.clusterID = incomingRoster.clusterID
                 }
-                let merged = prevPlan.merging(roster: incomingRoster, localNodeID: self.identity.nodeID, forceAdopt: forceAdopt)
+                var merged = prevPlan.merging(roster: incomingRoster, localNodeID: self.identity.nodeID, forceAdopt: forceAdopt)
+                // Hard invariant: localNode must NEVER be absent or marked removed/offline
+                if let localIdx = merged.nodes.firstIndex(where: { $0.id == self.identity.nodeID }) {
+                    merged.nodes[localIdx].isLocal = true
+                    if merged.nodes[localIdx].lifecycleState == .removed || merged.nodes[localIdx].lifecycleState == .offline {
+                        merged.nodes[localIdx].lifecycleState = .active
+                    }
+                } else if let prevLocal = prevPlan.nodes.first(where: { $0.id == self.identity.nodeID }) {
+                    merged.nodes.insert(prevLocal, at: 0)
+                }
                 let membershipOrRolesChanged = !merged.hasIdenticalMembershipAndRoles(as: prevPlan) || merged.visibleNodes.count != prevCount
                 self.plan = merged
                 if membershipOrRolesChanged {
@@ -567,42 +586,49 @@ public final class SwarmViewModel {
             defer { self.isPairingInFlight = false }
             do {
                 let result = try await discovery.pairWithHost(host: host, port: port, code: code)
-                let localAlreadyMultiNode = self.plan.visibleNodes.count >= 2
-                let incomingIsLargerCluster = (result.verifiedRoster?.payload.members.count ?? 0) > self.plan.visibleNodes.count
+                let remoteEpoch = result.verifiedRoster?.payload.epoch ?? 0
+                let newEpoch = max(self.plan.revision, remoteEpoch) + 1
+                let resolvedLink = result.node.linkType == .unknown
+                    ? InterfaceClassifier.classify(forRemoteHost: host)
+                    : result.node.linkType
+                let localIsSolo = self.plan.visibleNodes.count <= 1
+                let incomingHasMultipleExistingPeers = (result.verifiedRoster?.payload.members.count ?? 0) > 2
 
-                if let verifiedRoster = result.verifiedRoster, !localAlreadyMultiNode || incomingIsLargerCluster {
+                if let verifiedRoster = result.verifiedRoster, localIsSolo && incomingHasMultipleExistingPeers {
                     self.clusterID = verifiedRoster.payload.clusterID
                     self.plan = self.plan.merging(roster: verifiedRoster.payload, localNodeID: self.identity.nodeID, forceAdopt: true)
-                    // Ensure newly paired peer's direct reachable host:port is preserved
                     if let idx = self.plan.nodes.firstIndex(where: { $0.id == result.node.id }) {
                         self.plan.nodes[idx].hostAddress = host
                         self.plan.nodes[idx].port = port
+                        self.plan.nodes[idx].linkType = resolvedLink
+                        self.plan.nodes[idx].lifecycleState = .active
                     }
+                    self.plan.revision = newEpoch
                 } else {
-                    // Existing multi-node coordinator pairing an additional Mac (e.g. Node-A pairing Node-C):
-                    // keep our existing cluster & peers intact, add the new Mac, bump epoch, and gossip to all peers!
+                    // Coordinator pairing a peer (or re-pairing a previously removed peer):
+                    // keep our existing cluster & localNode intact, add/update the peer, bump to max(local, remote) + 1, and gossip!
                     var added = result.node
                     added.hostAddress = host
                     added.port = port
+                    added.linkType = resolvedLink
+                    added.lifecycleState = .active
                     added.computeRole = .shardedWorker
                     added.resilience.owner = false
+                    added.isLocal = false
+                    added.footnote = "paired · TLS pinned"
                     if let idx = plan.nodes.firstIndex(where: { $0.id == added.id }) {
-                        plan.nodes[idx].hostAddress = host
-                        plan.nodes[idx].port = port
-                        plan.nodes[idx].telemetry = added.telemetry
-                        plan.nodes[idx].lifecycleState = .active
-                        plan.nodes[idx].lastSeen = Date()
+                        plan.nodes[idx] = added
                     } else {
                         plan.nodes.append(added)
                     }
                     plan.distributionMode = .pipeline
-                    plan.revision += 1
+                    plan.revision = newEpoch
                     plan.updatedAt = Date()
                 }
                 persistFleet()
                 broadcastRosterUpdate()
                 pairingSuccessMessage = "Paired \(result.node.displayName) with TLS pin \(result.node.tlsFingerprint.prefix(12))…"
-                appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(result.node.linkType.rawValue)")
+                appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(resolvedLink.rawValue)")
             } catch {
                 // Keep user input intact on error
                 pairingErrorMessage = error.localizedDescription
@@ -730,14 +756,91 @@ public final class SwarmViewModel {
         pendingPreview = nil
     }
 
+    /// Cleanly unenrolls this Mac back to a solo 1-Mac swarm (keeping localNode + identity.json, rotating clusterPSK & epoch = 1).
+    public func unenrollToSolo(reason: String, logToFeed: Bool = true) {
+        let localNode: SwarmNode
+        if var existingLocal = plan.nodes.first(where: { $0.id == identity.nodeID || $0.isLocal }) {
+            existingLocal.isLocal = true
+            existingLocal.lifecycleState = .active
+            existingLocal.computeRole = .coordinator
+            existingLocal.resilience = ResilienceFlags(owner: true, doctor: true, witness: true)
+            existingLocal.footnote = "this Mac · runs HiveDeck"
+            localNode = existingLocal
+        } else {
+            let localInfo = LocalHostDetector.detect()
+            localNode = SwarmNode(
+                id: identity.nodeID,
+                displayName: localInfo.displayName,
+                chipName: localInfo.chipName,
+                memoryTotalGB: localInfo.memoryTotalGB,
+                hostAddress: "localhost",
+                port: listeningPort,
+                linkType: InterfaceClassifier.preferredLinkType(),
+                computeRole: .coordinator,
+                resilience: ResilienceFlags(owner: true, doctor: true, witness: true),
+                lifecycleState: .active,
+                tlsFingerprint: identity.tlsFingerprint,
+                isLocal: true,
+                lastSeen: Date(),
+                telemetry: telemetryCollector.sample(),
+                footnote: "this Mac · runs HiveDeck"
+            )
+        }
+
+        discovery.removeAllPeers()
+        missedProbeCounts.removeAll()
+        lastAuthenticatedContact.removeAll()
+        clusterID = UUID().uuidString
+
+        plan.nodes = [localNode]
+        plan.distributionMode = .singleNode
+        plan.revision = 1
+        plan.updatedAt = Date()
+        _ = currentRosterSnapshot()
+
+        if logToFeed {
+            statusBanner = reason
+            appendFeed(kind: .recovery, roleTag: "OWNER", message: reason)
+        }
+        persistFleet()
+
+        Task {
+            await discovery.rotateClusterPSK()
+            self.persistFleet()
+        }
+    }
+
+    /// One-click Settings action to clear saved fleet peers and reset this Mac to a clean solo swarm.
+    public func resetLocalFleet() {
+        undoStack.removeAll()
+        unenrollToSolo(reason: "Reset local fleet · cleared saved peers and rotated cluster key")
+    }
+
     private func applyPreviewImmediately(_ preview: PlanActionPreview) {
         let record = UndoRecord(description: preview.summary, previousPlan: plan)
         undoStack.append(record)
         if undoStack.count > 20 { undoStack.removeFirst() }
         plan = preview.proposedPlan
         if preview.kind == .remove {
+            // Drop removed node cleanly from plan.nodes so no tombstone leaks into future rosters
+            plan.nodes.removeAll { $0.id == preview.nodeID }
+            let removedEP = discovery.endpoint(for: preview.nodeID)
             discovery.removePeer(nodeID: preview.nodeID)
             missedProbeCounts.removeValue(forKey: preview.nodeID)
+            lastAuthenticatedContact.removeValue(forKey: preview.nodeID)
+            statusBanner = preview.summary
+            appendFeed(kind: .heartbeat, roleTag: "OWNER", message: preview.summary)
+            persistFleet()
+            let finalRoster = currentRosterSnapshot()
+            if !fixtureMode && autoStartNetworking {
+                Task {
+                    if let ep = removedEP {
+                        await self.discovery.sendFinalRoster(finalRoster, to: ep)
+                    }
+                    await self.discovery.broadcastRosterAndTelemetry(finalRoster)
+                }
+            }
+            return
         }
         statusBanner = preview.summary
         appendFeed(kind: preview.kind == .reassignRoles ? .recovery : .heartbeat, roleTag: "OWNER", message: preview.summary)

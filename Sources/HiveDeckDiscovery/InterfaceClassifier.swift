@@ -84,6 +84,53 @@ public enum InterfaceClassifier {
         return active.first?.linkType ?? .loopback
     }
 
+    /// Classifies the link type for a target host/IP using the resolved NWPath interface name first,
+    /// then IPv4 subnet matching against local interfaces, falling back to preferredLinkType() (never .unknown).
+    public static func classify(forRemoteHost host: String, interfaceName: String? = nil) -> LinkType {
+        let lower = host.lowercased()
+        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
+            return .loopback
+        }
+        if let name = interfaceName {
+            let direct = classify(interfaceName: name)
+            if direct != .unknown { return direct }
+        }
+        if let matched = matchInterfaceByIPv4Subnet(remoteIP: host), matched != .unknown {
+            return matched
+        }
+        return preferredLinkType()
+    }
+
+    private static func matchInterfaceByIPv4Subnet(remoteIP: String) -> LinkType? {
+        var targetAddr = in_addr()
+        guard inet_pton(AF_INET, remoteIP, &targetAddr) == 1 else { return nil }
+        let targetVal = targetAddr.s_addr
+
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return nil }
+        defer { freeifaddrs(first) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+            if isUp,
+               let namePtr = current.pointee.ifa_name,
+               let addrPtr = current.pointee.ifa_addr,
+               let maskPtr = current.pointee.ifa_netmask,
+               addrPtr.pointee.sa_family == UInt8(AF_INET) {
+                let ifAddr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                let mask = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                if mask != 0 && (targetVal & mask) == (ifAddr & mask) {
+                    let kind = classify(interfaceName: String(cString: namePtr))
+                    if kind != .unknown { return kind }
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return nil
+    }
+
     private static func priority(_ link: LinkType) -> Int {
         switch link {
         case .thunderbolt: return 0

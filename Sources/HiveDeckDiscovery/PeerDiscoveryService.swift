@@ -299,6 +299,61 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         }
     }
 
+    public func removeAllPeers() {
+        lock.withLock {
+            peerEndpoints.removeAll()
+            pinnedPeers.removeAll()
+            peerPublicKeys.removeAll()
+        }
+    }
+
+    /// Rotates the local mesh clusterPSK and updates the active TLS listener so previous cluster peers cannot push stale rosters.
+    public func rotateClusterPSK() async {
+        let fresh = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let (isHosting, port, code) = lock.withLock { () -> (Bool, UInt16, String?) in
+            self.clusterPSK = fresh
+            return (self.listener != nil, self.listeningPort, self.activePairingSession?.code)
+        }
+        if isHosting {
+            _ = try? await startHosting(port: port, fixedPairingCode: code, advertiseBonjour: false)
+        }
+    }
+
+    /// Sends one final signed roster snapshot (e.g. unenroll notice after Remove) to a removed peer without re-importing its reply.
+    public func sendFinalRoster(_ roster: ClusterRosterSnapshot, to endpoint: KnownPeerEndpoint) async {
+        guard let nwPort = NWEndpoint.Port(rawValue: endpoint.port) else { return }
+        let localSnap = lock.withLock { self.telemetryProvider }?() ?? NodeTelemetrySnapshot(memoryTotalGB: localInfo.memoryTotalGB)
+        guard let signedRoster = try? identity.sign(roster),
+              let signedStatus = try? identity.sign(localSnap) else { return }
+        let myPort = lock.withLock { self.listeningPort }
+        let params = TLSChannelBuilder.makePSKParameters(
+            sharedSecret: endpoint.psk,
+            identity: TLSChannelBuilder.meshPSKIdentity
+        )
+        let conn = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(endpoint.host), port: nwPort), using: params)
+        do {
+            try await startConnection(conn, timeout: 3.0)
+            defer { conn.cancel() }
+            let msg = PeerWireMessage(
+                kind: .rosterSync,
+                nodeID: identity.nodeID,
+                displayName: localInfo.displayName,
+                chipName: localInfo.chipName,
+                memoryTotalGB: localInfo.memoryTotalGB,
+                tlsFingerprint: identity.tlsFingerprint,
+                publicKeyBase64: identity.publicKeyBase64,
+                listeningPort: myPort,
+                signedStatus: signedStatus,
+                signedRoster: signedRoster,
+                clusterPSK: endpoint.psk
+            )
+            try await sendMessage(msg, on: conn)
+            _ = try? await receiveMessage(on: conn, timeout: 2.0)
+        } catch {
+            // Peer already offline; local removal is already complete
+        }
+    }
+
     public func restorePersistedPeer(
         nodeID: String,
         host: String,

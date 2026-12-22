@@ -66,14 +66,7 @@ public enum LinkProber {
         }
 
         let elapsedMs = max(0.1, (CFAbsoluteTimeGetCurrent() - start) * 1000.0)
-        let linkType: LinkType
-        if host.lowercased() == "localhost" {
-            linkType = .loopback
-        } else if let name = interfaceName {
-            linkType = InterfaceClassifier.classify(interfaceName: name)
-        } else {
-            linkType = InterfaceClassifier.preferredLinkType()
-        }
+        let linkType = InterfaceClassifier.classify(forRemoteHost: host, interfaceName: interfaceName)
 
         let estimatedGbps = InterfaceClassifier.estimatedBandwidthGbps(for: linkType)
         return LinkProbeResult(
