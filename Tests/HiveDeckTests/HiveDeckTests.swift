@@ -1300,4 +1300,67 @@ struct HiveDeckTestSuite {
         #expect(InterfaceClassifier.routeLinkType(forRemoteHost: "localhost") == nil)
         #expect(InterfaceClassifier.resolveIPv4("nonexistent-peer-name.invalid") == nil)
     }
+
+    // MARK: - Pass 11b: real .local resolution feeds route lookup
+
+    @Test("Pass 11b: real .local hostname resolves to its non-loopback IPv4 and routeLinkType matches that address's route")
+    func testRealDotLocalNameResolvesNonLoopbackAndFeedsRouteLookup() throws {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/scutil")
+        proc.arguments = ["--get", "LocalHostName"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        let localName = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !localName.isEmpty else { return }
+        let host = localName + ".local"
+
+        guard let resolved = InterfaceClassifier.resolveIPv4(host) else {
+            // Name does not resolve on this host; nothing to assert.
+            return
+        }
+        #expect(!resolved.hasPrefix("127."), "resolver must skip loopback when a LAN IPv4 exists")
+        #expect(InterfaceClassifier.preferredResolvedIPv4(["127.0.0.1", "192.0.2.10"]) == "192.0.2.10")
+
+        let viaName = InterfaceClassifier.routeLinkType(forRemoteHost: host)
+        let viaAddress = InterfaceClassifier.routeLinkType(forRemoteHost: resolved)
+        #expect(viaName == viaAddress)
+    }
+
+    @Test("Pass 11b: .local peer with Ethernet carrier and Wi-Fi path becomes WI-FI; live observation replaces fallback ETHERNET")
+    @MainActor
+    func testDotLocalPeerWiFiPathWithEthernetCarrierAndFallbackCorrection() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-p11b-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        vm.plan.nodes.append(SwarmNode(
+            id: "peer-p11b", displayName: "Node-B", chipName: "Apple Silicon · 16 GB", memoryTotalGB: 16,
+            hostAddress: "peer-node-b.local", port: 47821, linkType: .thunderbolt,
+            computeRole: .shardedWorker, lifecycleState: .active, isLocal: false
+        ))
+        // Supplied: the route for the .local peer goes over Wi-Fi (Wi-Fi radio is inactive on this build host).
+        // Real: Ethernet carrier is present on this build host; Thunderbolt treated as lost.
+        vm.reconcileLocalInterfaceState(
+            thunderboltUp: false,
+            fallbackLink: .ethernet,
+            observedLink: { _ in nil },
+            routeLink: { host in host.hasSuffix(".local") ? .wifi : nil }
+        )
+        #expect(vm.plan.nodes.first(where: { $0.id == "peer-p11b" })!.linkType == .wifi)
+
+        // Fallback label ETHERNET later corrected by a live Wi-Fi observation.
+        if let idx = vm.plan.nodes.firstIndex(where: { $0.id == "peer-p11b" }) { vm.plan.nodes[idx].linkType = .ethernet }
+        vm.reconcileLocalInterfaceState(
+            thunderboltUp: false,
+            fallbackLink: .ethernet,
+            observedLink: { _ in .wifi },
+            routeLink: { _ in nil }
+        )
+        #expect(vm.plan.nodes.first(where: { $0.id == "peer-p11b" })!.linkType == .wifi)
+        #expect(!vm.availableLinks.contains(.ethernet))
+    }
 }

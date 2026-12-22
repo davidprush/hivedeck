@@ -116,10 +116,17 @@ public enum InterfaceClassifier {
                 return viaPath
             }
         }
-        if let matched = matchInterfaceByIPv4Subnet(remoteIP: remoteHost), matched != .unknown {
-            return matched
+        // Resolve .local / hostnames to the IPv4 actually used, then match subnet or kernel route.
+        if let ipv4 = cachedResolvedIPv4(remoteHost), !isLoopbackIPv4(ipv4) {
+            if let matched = matchInterfaceByIPv4Subnet(remoteIP: ipv4), matched != .unknown {
+                return matched
+            }
+            if let routed = cachedRouteLinkType(forRemoteHost: ipv4) {
+                return routed
+            }
         }
-        return classify(forRemoteHost: remoteHost, interfaceName: interfaceName)
+        // Unknown path: never label by interface preference (Thunderbolt, Ethernet, Wi-Fi ranking).
+        return .unknown
     }
 
     /// True when at least one up, running local interface of this link type exists.
@@ -201,7 +208,7 @@ public enum InterfaceClassifier {
             return l
         }
         if let o = usable(observedLink) { return o }
-        let route = routeLink ?? { h in routeLinkType(forRemoteHost: h) }
+        let route = routeLink ?? { h in cachedRouteLinkType(forRemoteHost: h) }
         if let r = usable(route(host)) { return r }
         let carriers = (carrierLinks ?? carrierActiveLinks()).filter { $0 != .thunderbolt && $0 != .loopback && $0 != .unknown }
         return carriers.count == 1 ? carriers[0] : nil
@@ -275,36 +282,112 @@ public enum InterfaceClassifier {
 
     /// Resolves a numeric IPv4 or a hostname (including Bonjour "<name>.local") to the IPv4 address used to reach it.
     /// Numeric input is returned unchanged. Returns nil if the name does not resolve to IPv4.
-    public static func resolveIPv4(_ host: String) -> String? {
-        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        var probe = in_addr()
-        if inet_pton(AF_INET, trimmed, &probe) == 1 { return trimmed }
-        if trimmed.contains(":") { return nil } // IPv6 literal: route lookup handles IPv4 only
+    /// Blocking system resolution of all IPv4 answers for a hostname.
+    static func resolveAllIPv4Blocking(_ host: String) -> [String] {
         var hints = addrinfo()
         hints.ai_family = AF_INET
         hints.ai_socktype = SOCK_STREAM
         var result: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(trimmed, nil, &hints, &result) == 0, let first = result else { return nil }
+        guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return [] }
         defer { freeaddrinfo(first) }
+        var out: [String] = []
         var cursor: UnsafeMutablePointer<addrinfo>? = first
         while let current = cursor {
             if let sa = current.pointee.ai_addr, sa.pointee.sa_family == UInt8(AF_INET) {
                 var addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
                 var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                 if inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                    return String(cString: buf)
+                    out.append(String(cString: buf))
                 }
             }
             cursor = current.pointee.ai_next
         }
+        return out
+    }
+
+    static func isLoopbackIPv4(_ ip: String) -> Bool {
+        ip.hasPrefix("127.")
+    }
+
+    /// Picks the address actually used: first non-loopback IPv4 when one exists, otherwise the first answer.
+    public static func preferredResolvedIPv4(_ answers: [String]) -> String? {
+        if let lan = answers.first(where: { !isLoopbackIPv4($0) }) { return lan }
+        return answers.first
+    }
+
+    /// Resolves a numeric IPv4 or a hostname (including Bonjour "<name>.local") to the IPv4 address used to reach it.
+    /// Numeric input is returned unchanged. Loopback answers are skipped when a non-loopback IPv4 exists
+    /// (a Mac's own ".local" name commonly resolves to 127.0.0.1 before its LAN address).
+    /// This may block on name resolution; UI paths must use cachedResolvedIPv4 instead.
+    public static func resolveIPv4(_ host: String) -> String? {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var probe = in_addr()
+        if inet_pton(AF_INET, trimmed, &probe) == 1 { return trimmed }
+        if trimmed.contains(":") { return nil } // IPv6 literal: route lookup handles IPv4 only
+        return preferredResolvedIPv4(resolveAllIPv4Blocking(trimmed))
+    }
+
+    /// Thread-safe cache of hostname -> resolved IPv4. Misses trigger a background resolve so callers never block.
+    final class ResolutionCache: @unchecked Sendable {
+        static let shared = ResolutionCache()
+        private let lock = NSLock()
+        private var entries: [String: (ip: String?, at: Date)] = [:]
+        private var inFlight: Set<String> = []
+        private let queue = DispatchQueue(label: "hivedeck.resolution", qos: .utility)
+        let ttl: TimeInterval = 20
+
+        func cached(_ host: String) -> String?? {
+            lock.lock(); defer { lock.unlock() }
+            guard let e = entries[host], Date().timeIntervalSince(e.at) < ttl else { return nil }
+            return .some(e.ip)
+        }
+
+        func refreshInBackground(_ host: String) {
+            lock.lock()
+            if inFlight.contains(host) { lock.unlock(); return }
+            inFlight.insert(host)
+            lock.unlock()
+            queue.async {
+                let ip = InterfaceClassifier.resolveIPv4(host)
+                self.lock.lock()
+                self.entries[host] = (ip, Date())
+                self.inFlight.remove(host)
+                self.lock.unlock()
+            }
+        }
+
+        /// Synchronously resolves and stores (for tests and background callers).
+        func resolveNow(_ host: String) -> String? {
+            let ip = InterfaceClassifier.resolveIPv4(host)
+            lock.lock(); entries[host] = (ip, Date()); lock.unlock()
+            return ip
+        }
+    }
+
+    /// Non-blocking resolution: numeric IPv4 returned directly; hostnames served from cache, with a background refresh on miss/expiry.
+    public static func cachedResolvedIPv4(_ host: String) -> String? {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        var probe = in_addr()
+        if inet_pton(AF_INET, trimmed, &probe) == 1 { return trimmed }
+        if let hit = ResolutionCache.shared.cached(trimmed) { return hit }
+        ResolutionCache.shared.refreshInBackground(trimmed)
         return nil
+    }
+
+    /// Route lookup for a peer host using only cached resolution (safe on the main thread).
+    public static func cachedRouteLinkType(forRemoteHost host: String) -> LinkType? {
+        guard let ipv4 = cachedResolvedIPv4(host), !isLoopbackIPv4(ipv4) else { return nil }
+        guard let name = routeInterfaceName(forRemoteIPv4: ipv4) else { return nil }
+        let kind = classify(interfaceName: name)
+        return (kind == .unknown || kind == .loopback) ? nil : kind
     }
 
     /// Link type of the interface that can actually reach a peer host, if determinable.
     /// Hostnames (e.g. Bonjour "<name>.local") are resolved to the IPv4 address actually used before the route lookup.
     public static func routeLinkType(forRemoteHost host: String) -> LinkType? {
-        guard let ipv4 = resolveIPv4(host) else { return nil }
+        guard let ipv4 = resolveIPv4(host), !isLoopbackIPv4(ipv4) else { return nil }
+        ResolutionCache.shared.resolveNow(host)
         guard let name = routeInterfaceName(forRemoteIPv4: ipv4) else { return nil }
         let kind = classify(interfaceName: name)
         return (kind == .unknown || kind == .loopback) ? nil : kind

@@ -640,8 +640,8 @@ public final class SwarmViewModel {
         routeLink: ((String) -> LinkType?)? = nil
     ) {
         guard !thunderboltUp else { return }
-        let observed = observedLink ?? { [discovery] id in discovery.activeLink(for: id) }
-        let routed = routeLink ?? { host in InterfaceClassifier.routeLinkType(forRemoteHost: host) }
+        let observed = observedLink ?? { [discovery] id in discovery.liveObservedLink(for: id) }
+        let routed = routeLink ?? { host in InterfaceClassifier.cachedRouteLinkType(forRemoteHost: host) }
         let remaining = fallbackLink ?? InterfaceClassifier.carrierActiveLinks().first(where: { $0 != .thunderbolt })
 
         func usable(_ l: LinkType?) -> LinkType? {
