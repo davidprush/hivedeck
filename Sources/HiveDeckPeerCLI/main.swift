@@ -407,10 +407,8 @@ struct HiveDeckPeerCLI {
                 ]
             }
             if let data = try? JSONSerialization.data(withJSONObject: snap, options: [.prettyPrinted, .sortedKeys]) {
-                let tmp = stateFile + ".tmp"
-                try? data.write(to: URL(fileURLWithPath: tmp))
-                try? FileManager.default.removeItem(atPath: stateFile)
-                try? FileManager.default.moveItem(atPath: tmp, toPath: stateFile)
+                // Truly atomic replace (Foundation writes a temp file then rename(2)); readers never see a missing file.
+                try? data.write(to: URL(fileURLWithPath: stateFile), options: .atomic)
             }
         }
 

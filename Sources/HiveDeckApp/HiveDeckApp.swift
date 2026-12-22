@@ -65,7 +65,13 @@ struct HiveDeckApp: App {
 
     init() {
         let args = ProcessInfo.processInfo.arguments
-        let useFixture = args.contains("--fixture")
+        var fixtureNodeCount = 4
+        for flag in ["--fixture-nodes", "--nodes"] {
+            if let idx = args.firstIndex(of: flag), idx + 1 < args.count, let n = Int(args[idx + 1]) {
+                fixtureNodeCount = n
+            }
+        }
+        let useFixture = args.contains("--fixture") || args.contains("--fixture-nodes")
         let openChatDrawer = args.contains("--chat-drawer")
 
         var initialTab: HiveDeckTab = .fleet
@@ -100,7 +106,8 @@ struct HiveDeckApp: App {
             useFixtureSwarm: useFixture,
             initialTab: initialTab,
             initialTheme: initialTheme,
-            openChatDrawer: openChatDrawer
+            openChatDrawer: openChatDrawer,
+            fixtureNodeCount: fixtureNodeCount
         )
         _vm = State(initialValue: model)
         appDelegate.desiredSize = NSSize(width: width, height: height)

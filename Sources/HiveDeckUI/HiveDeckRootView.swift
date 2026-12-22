@@ -46,7 +46,7 @@ public struct HiveDeckRootView: View {
                     case .fleet, .roles:
                         fleetDashboard(p: p)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 6)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     case .chat:
                         HiveDeckChatView(vm: vm, presentationMode: .tab)
@@ -422,43 +422,108 @@ public struct HiveDeckRootView: View {
         }
     }
 
+    @ViewBuilder private func fleetNodeGrid(columns: [GridItem], nodes: [SwarmNode], compact: Bool, p: HiveDeckPalette) -> some View {
+        if columns.count >= max(nodes.count, 1) {
+            // Single row: an HStack reports its true content height (LazyVGrid under-reports it,
+            // which let the HUD band overlap the node cards on short windows).
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(nodes) { node in
+                    nodeCard(node, compact: compact, p: p)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        } else {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(nodes) { node in
+                    nodeCard(node, compact: compact, p: p)
+                }
+            }
+        }
+    }
+
+    private func nodeCard(_ node: SwarmNode, compact: Bool, p: HiveDeckPalette) -> some View {
+        FleetNodeCardView(
+            node: node,
+            palette: p,
+            onSelectComputeRole: { role in vm.requestComputeRoleChange(nodeID: node.id, role: role) },
+            onToggleResilience: { res in vm.requestToggleResilience(nodeID: node.id, role: res) },
+            onJoin: { vm.requestJoin(nodeID: node.id) },
+            onDrain: { vm.requestDrain(nodeID: node.id) },
+            onRemove: { vm.requestRemove(nodeID: node.id) },
+            compact: compact
+        )
+    }
+
+    /// Proportional vertical shares for the three Fleet bands (Swarm Macs / GPU HUDs+Compositor / Topology+Feed) with floors.
+    static func fleetBandShares(avail: CGFloat, rows: Int, isShort: Bool, compactCards: Bool) -> (top: CGFloat, middle: CGFloat, bottom: CGFloat) {
+        let topFloor: CGFloat = rows > 1 ? (isShort ? 300 : 380) : (compactCards ? 232 : 196)
+        let bottomFloor: CGFloat = isShort ? 128 : 124
+        let middleFloor: CGFloat = isShort ? 118 : 150
+        var topH = max(topFloor, avail * (rows > 1 ? 0.56 : 0.37))
+        var bottomH = max(bottomFloor, avail * 0.25)
+        var middleH = avail - topH - bottomH
+        if middleH < middleFloor {
+            let deficit = middleFloor - middleH
+            let topSlack = max(0, topH - topFloor)
+            let bottomSlack = max(0, bottomH - bottomFloor)
+            let fromTop = min(topSlack, deficit * 0.6)
+            topH -= fromTop
+            bottomH -= min(bottomSlack, deficit - fromTop)
+            middleH = avail - topH - bottomH
+        }
+        return (topH, middleH, bottomH)
+    }
+
     private func fleetDashboard(p: HiveDeckPalette) -> some View {
         let visible = vm.plan.visibleNodes
         return GeometryReader { geo in
-            let isCompactHeight = geo.size.height < 640
+            let isShort = geo.size.height < 720
             let isNarrowWidth = geo.size.width < 1020
-            let bottomRowHeight: CGFloat = isCompactHeight ? 108 : 122
-            let middleRowHeight: CGFloat = isCompactHeight ? 146 : 162
+            let gap: CGFloat = isShort ? 3 : 7
+            let count = visible.count
+            // Dynamic equal-width columns: min(max(nodeCount, 1), 4) on wide viewports,
+            // 2 columns on narrow windows when 3+ Macs are linked (5+ wraps and scrolls inside the band).
+            let wideCols = min(max(count, 1), 4)
+            // Narrow windows keep up to 4 Macs on ONE row (2-column stacking clips Drain/Remove + lower bands at 860x640).
+            let cols = wideCols
+            let rows = Int(ceil(Double(max(count, 1)) / Double(cols)))
+            let columns = Array(repeating: GridItem(.flexible(minimum: 120), spacing: 8), count: cols)
+            let needsNodeScroll = count > 4 && rows > 2
+            let compactCards = geo.size.width < 1180 || geo.size.height < 820 || rows > 1
 
-            VStack(alignment: .leading, spacing: isCompactHeight ? 6 : 8) {
-                // Section 1: Swarm Macs Two-Layer Role Assignment (fills flexible upper viewport; internal scroll only if 5+ Macs or narrow)
+            let sectionHeaderH: CGFloat = 16
+            let hudHeaderH: CGFloat = 18
+            let avail = max(200, geo.size.height - sectionHeaderH - hudHeaderH - gap * 4 - 2)
+            let shares = Self.fleetBandShares(avail: avail, rows: rows, isShort: isShort, compactCards: compactCards)
+            // Short windows: node band hugs its content; middle/bottom split the remaining height
+            // proportionally (middle ~56%) instead of using fixed shares that can undershoot.
+            let flexLower = isShort && !needsNodeScroll && rows == 1
+
+
+            VStack(alignment: .leading, spacing: gap) {
+                // Band 1: Swarm Macs — takes its proportional share; cards stretch to fill it.
                 MonoSectionHeader(
                     "SWARM MACS · TWO-LAYER ROLE ASSIGNMENT",
                     subtitle: isNarrowWidth ? nil : "Discovered over Bonjour · any Apple Silicon Mac · role changes apply on next request",
                     palette: p
                 )
 
-                ScrollView(.vertical, showsIndicators: visible.count > 4 || isCompactHeight) {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: isNarrowWidth ? 235 : 240, maximum: 460), spacing: 8)],
-                        spacing: 8
-                    ) {
-                        ForEach(visible) { node in
-                            FleetNodeCardView(
-                                node: node,
-                                palette: p,
-                                onSelectComputeRole: { role in vm.requestComputeRoleChange(nodeID: node.id, role: role) },
-                                onToggleResilience: { res in vm.requestToggleResilience(nodeID: node.id, role: res) },
-                                onJoin: { vm.requestJoin(nodeID: node.id) },
-                                onDrain: { vm.requestDrain(nodeID: node.id) },
-                                onRemove: { vm.requestRemove(nodeID: node.id) }
-                            )
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                let nodeGrid = fleetNodeGrid(columns: columns, nodes: visible, compact: compactCards, p: p)
 
-                // Section 2: Live GPU HUDs (Left) + MLX Compositor (Right)
+                if needsNodeScroll {
+                    ScrollView(.vertical, showsIndicators: true) { nodeGrid }
+                        .frame(height: shares.top)
+                } else if isShort {
+                    // Short windows: the node band takes exactly its compact content height so
+                    // Drain/Remove can never be pushed under the HUD band; lower bands share the rest.
+                    nodeGrid
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    nodeGrid
+                        .frame(height: shares.top, alignment: .top)
+                }
+
+                // Band 2: Live GPU HUDs (Left) + MLX Compositor (Right)
                 HStack(alignment: .center, spacing: 8) {
                     Text("LIVE GPU HUDS & REAL-TIME TELEMETRY")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -480,46 +545,83 @@ public struct HiveDeckRootView: View {
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(p.textMuted)
                 }
+                .padding(.top, 2)
 
                 HStack(alignment: .top, spacing: 8) {
-                    ScrollView(.horizontal, showsIndicators: isNarrowWidth || visible.count > 4) {
-                        HStack(alignment: .top, spacing: 8) {
-                            let cardW = max(175, (geo.size.width - (isNarrowWidth ? 236 : 276) - CGFloat(max(visible.count - 1, 0)) * 8) / CGFloat(max(min(visible.count, 4), 1)))
-                            ForEach(visible) { node in
-                                MiniTelemetryHUDCard(node: node, palette: p)
-                                    .frame(width: isNarrowWidth ? 186 : cardW)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: middleRowHeight)
+                    fleetHUDRow(nodes: visible, compact: shares.middle < 200, narrow: isNarrowWidth, p: p)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: flexLower ? 96 : nil, maxHeight: flexLower ? .infinity : nil)
+                        .frame(height: flexLower ? nil : shares.middle)
 
                     CompositorMetricsCard(
                         metrics: vm.compositor,
                         palette: p,
                         onRunParity: { vm.runParityGate() },
-                        isBusy: vm.isRunningInference
+                        isBusy: vm.isRunningInference,
+                        compact: shares.middle < 190
                     )
-                    .frame(width: isNarrowWidth ? 222 : 262, height: middleRowHeight, alignment: .top)
+                    .frame(width: isNarrowWidth ? 222 : 262, alignment: .top)
+                    .frame(minHeight: flexLower ? 96 : nil, maxHeight: flexLower ? .infinity : nil)
+                    .frame(height: flexLower ? nil : shares.middle, alignment: .top)
                 }
-                .frame(height: middleRowHeight)
+                .frame(minHeight: flexLower ? 96 : nil, maxHeight: flexLower ? .infinity : nil)
+                .frame(height: flexLower ? nil : shares.middle)
+                .layoutPriority(flexLower ? 3 : 0)
 
-                // Section 3: Swarm Topology (Left) + Live Self-Heal & Event Feed (Right) — ALWAYS 100% visible at bottom!
+                // Band 3: Swarm Topology + Live Self-Heal & Event Feed
                 HStack(alignment: .top, spacing: 8) {
                     TopologyCanvasCard(nodes: visible, palette: p)
-                        .frame(maxWidth: .infinity, maxHeight: bottomRowHeight)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     LiveSelfHealFeedCard(
                         entries: vm.eventFeed,
                         quorum: vm.quorumStatus,
                         palette: p,
                         onRunDoctor: { vm.runDoctorAudit() },
-                        onSimulateSelfHeal: { vm.triggerSelfHealSimulation() }
+                        onSimulateSelfHeal: { vm.triggerSelfHealSimulation() },
+                        compact: shares.bottom < 150
                     )
-                    .frame(width: isNarrowWidth ? 260 : 340, height: bottomRowHeight)
+                    .frame(width: isNarrowWidth ? 260 : 340)
+                    .frame(maxHeight: .infinity)
                 }
-                .frame(height: bottomRowHeight)
+                .frame(minHeight: flexLower ? 92 : nil, maxHeight: flexLower ? .infinity : nil)
+                .frame(height: flexLower ? nil : shares.bottom)
+                .layoutPriority(flexLower ? 3 : 0)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+        }
+    }
+
+    /// Live GPU HUD cards laid out on the same dynamic equal-width column rule as the Swarm Macs grid.
+    @ViewBuilder
+    private func fleetHUDRow(nodes: [SwarmNode], compact: Bool, narrow: Bool, p: HiveDeckPalette) -> some View {
+        let count = nodes.count
+        if narrow && count >= 3 && false {
+            // Narrow windows: 2-column bounded grid (scrolls vertically only inside this band).
+            ScrollView(.vertical, showsIndicators: count > 4) {
+                LazyVGrid(columns: [GridItem(.flexible(minimum: 120), spacing: 8), GridItem(.flexible(minimum: 120), spacing: 8)], spacing: 8) {
+                    ForEach(nodes) { node in
+                        MiniTelemetryHUDCard(node: node, palette: p, compact: true)
+                    }
+                }
+            }
+        } else if count > 4 {
+            ScrollView(.horizontal, showsIndicators: true) {
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(nodes) { node in
+                        MiniTelemetryHUDCard(node: node, palette: p, compact: compact)
+                            .frame(width: 220)
+                            .frame(maxHeight: .infinity)
+                    }
+                }
+            }
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                ForEach(nodes) { node in
+                    MiniTelemetryHUDCard(node: node, palette: p, compact: compact)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+            }
         }
     }
 

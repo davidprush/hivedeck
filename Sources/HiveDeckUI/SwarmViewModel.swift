@@ -107,7 +107,7 @@ public final class SwarmViewModel {
     private let rosterBox = LatestRosterBox()
     private let fixtureMode: Bool
 
-    public init(useFixtureSwarm: Bool = false, initialTab: HiveDeckTab = .fleet, initialTheme: HiveDeckThemeMode = .slate, openChatDrawer: Bool = false) {
+    public init(useFixtureSwarm: Bool = false, initialTab: HiveDeckTab = .fleet, initialTheme: HiveDeckThemeMode = .slate, openChatDrawer: Bool = false, fixtureNodeCount: Int = 4) {
         self.fixtureMode = useFixtureSwarm
         self.selectedTab = initialTab
         self.themeMode = initialTheme
@@ -123,7 +123,12 @@ public final class SwarmViewModel {
 
         if useFixtureSwarm {
             let built = Self.makeGenericFixtureSwarm(localIdentity: id)
-            self.plan = built.plan
+            var fixturePlan = built.plan
+            let keep = max(1, min(fixtureNodeCount, fixturePlan.nodes.count))
+            if keep < fixturePlan.nodes.count {
+                fixturePlan.nodes = Array(fixturePlan.nodes.prefix(keep))
+            }
+            self.plan = fixturePlan
             self.compositor = built.compositor
             self.eventFeed = built.feed
             self.chatMessages = [

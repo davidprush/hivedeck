@@ -55,6 +55,8 @@ public struct LinkBadgeView: View {
     public var body: some View {
         Text(compact ? linkType.shortBadge : linkType.rawValue)
             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(tint)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -145,6 +147,8 @@ public struct FleetNodeCardView: View {
     let onJoin: () -> Void
     let onDrain: () -> Void
     let onRemove: () -> Void
+    /// Compact mode (narrow/short windows): smaller paddings, footnote folded into the link row.
+    var compact: Bool = false
 
     private var borderTint: Color {
         switch node.computeRole {
@@ -165,7 +169,7 @@ public struct FleetNodeCardView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: compact ? 2.5 : 5) {
             // Header: Monogram + Name + Chip + Status Pill
             HStack(alignment: .top, spacing: 8) {
                 Text(node.monogram)
@@ -197,12 +201,20 @@ public struct FleetNodeCardView: View {
                     .overlay(Capsule().stroke(statusTint.opacity(0.5), lineWidth: 1))
             }
 
+            Spacer(minLength: 0)
             // Link row
             HStack(spacing: 6) {
                 Text("LINK")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
-                LinkBadgeView(linkType: node.linkType, palette: palette)
+                LinkBadgeView(linkType: node.linkType, palette: palette, compact: compact)
+                if compact && !node.footnote.isEmpty {
+                    Text("· " + node.footnote)
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Spacer(minLength: 4)
                 Text(node.formattedLinkMetrics)
                     .font(.system(size: 9.5, weight: .regular, design: .monospaced))
@@ -210,6 +222,7 @@ public struct FleetNodeCardView: View {
                     .lineLimit(1)
             }
 
+            Spacer(minLength: 0)
             // Layer 1: MLX Compute Role segmented control
             VStack(alignment: .leading, spacing: 4) {
                 Text("LAYER 1 · MLX COMPUTE ROLE")
@@ -230,10 +243,12 @@ public struct FleetNodeCardView: View {
                             onSelectComputeRole(role)
                         } label: {
                             Text(role.rawValue)
-                                .font(.system(size: 9.0, weight: selected ? .bold : .medium))
+                                .font(.system(size: compact ? 8.0 : 9.0, weight: selected ? .bold : .medium))
                                 .foregroundStyle(selected ? Color.white : palette.textSecondary)
                                 .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                                .minimumScaleFactor(0.6)
+                                .allowsTightening(true)
+                                .fixedSize(horizontal: !compact, vertical: false)
                                 .frame(maxWidth: role == .shardedWorker ? nil : .infinity)
                                 .padding(.vertical, 3.5)
                                 .padding(.horizontal, role == .shardedWorker ? 5 : 3)
@@ -246,6 +261,7 @@ public struct FleetNodeCardView: View {
                 }
             }
 
+            Spacer(minLength: 0)
             // Layer 2: Resilience Roles checkboxes
             VStack(alignment: .leading, spacing: 4) {
                 Text("LAYER 2 · RESILIENCE ROLES")
@@ -263,6 +279,7 @@ public struct FleetNodeCardView: View {
                                     .foregroundStyle(enabled ? palette.green : palette.textMuted)
                                 Text(role.rawValue)
                                     .font(.system(size: 10, weight: enabled ? .semibold : .regular))
+                                    .minimumScaleFactor(0.7)
                                     .foregroundStyle(enabled ? palette.textPrimary : palette.textSecondary)
                                     .lineLimit(1)
                             }
@@ -277,6 +294,7 @@ public struct FleetNodeCardView: View {
                 }
             }
 
+            Spacer(minLength: 0)
             // GPU & MEM bars
             VStack(spacing: 3.5) {
                 MetricBarRow(
@@ -295,6 +313,7 @@ public struct FleetNodeCardView: View {
                 )
             }
 
+            Spacer(minLength: 0)
             // Decode + Thermal + Footnote
             HStack {
                 Text("DECODE")
@@ -312,13 +331,14 @@ public struct FleetNodeCardView: View {
                     .foregroundStyle(node.telemetry.thermal == .nominal ? palette.green : palette.amber)
             }
 
-            if !node.footnote.isEmpty {
+            if !compact && !node.footnote.isEmpty {
                 Text(node.footnote)
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
                     .lineLimit(1)
             }
 
+            Spacer(minLength: 0)
             // Action Buttons: Join / Drain + Remove
             HStack(spacing: 6) {
                 if node.lifecycleState == .standby || node.lifecycleState == .paired || node.computeRole == .standby {
@@ -358,7 +378,9 @@ public struct FleetNodeCardView: View {
                 .opacity(node.isLocal ? 0.45 : 1.0)
             }
         }
-        .padding(7)
+        .padding(.horizontal, compact ? 6 : 7)
+        .padding(.vertical, compact ? 4 : 7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(borderTint, lineWidth: 1.2))
     }
@@ -367,6 +389,8 @@ public struct FleetNodeCardView: View {
 public struct MiniTelemetryHUDCard: View {
     let node: SwarmNode
     let palette: HiveDeckPalette
+    /// Compact mode hides the sparklines so every HUD row fits a shorter middle band.
+    var compact: Bool = false
 
     private var roleTint: Color {
         switch node.computeRole {
@@ -399,6 +423,7 @@ public struct MiniTelemetryHUDCard: View {
                     .background(roleTint.opacity(0.14), in: Capsule())
             }
 
+            Spacer(minLength: 0)
             MetricBarRow(
                 label: "GPU",
                 fraction: node.telemetry.gpuUtilizationPercent / 100.0,
@@ -406,6 +431,7 @@ public struct MiniTelemetryHUDCard: View {
                 tint: palette.blue,
                 palette: palette
             )
+            Spacer(minLength: 0)
             MetricBarRow(
                 label: "MEM",
                 fraction: node.telemetry.memoryFraction,
@@ -413,6 +439,7 @@ public struct MiniTelemetryHUDCard: View {
                 tint: palette.cyan,
                 palette: palette
             )
+            Spacer(minLength: 0)
             MetricBarRow(
                 label: "KV HIT",
                 fraction: node.telemetry.kvCacheHitRate ?? 0,
@@ -421,6 +448,24 @@ public struct MiniTelemetryHUDCard: View {
                 palette: palette
             )
 
+            Spacer(minLength: 0)
+            if compact {
+                HStack {
+                    Text("DECODE")
+                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                    Text(node.telemetry.decodeTokPerSec > 0 ? String(format: "%.1f tok/s", node.telemetry.decodeTokPerSec) : "—")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    Text("PREFILL")
+                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                    Text(node.telemetry.prefillTokPerSec > 0 ? String(format: "%.0f tok/s", node.telemetry.prefillTokPerSec) : "—")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.textPrimary)
+                }
+            } else {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("DECODE tok/s")
@@ -441,7 +486,9 @@ public struct MiniTelemetryHUDCard: View {
                         .foregroundStyle(palette.textPrimary)
                 }
             }
+            }
 
+            Spacer(minLength: 0)
             HStack {
                 Text("THERMAL")
                     .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
@@ -454,6 +501,7 @@ public struct MiniTelemetryHUDCard: View {
             }
         }
         .padding(7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
@@ -464,50 +512,58 @@ public struct CompositorMetricsCard: View {
     let palette: HiveDeckPalette
     let onRunParity: () -> Void
     let isBusy: Bool
+    var compact: Bool = false
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 3.5) {
+        VStack(alignment: .leading, spacing: compact ? 1 : 3.5) {
             Text("MLX COMPOSITOR · NEURALSPLICE-INSPIRED")
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                 .tracking(0.8)
                 .foregroundStyle(palette.textSecondary)
 
+            Spacer(minLength: 0)
             compositorRow(
                 title: "Prefix cache hit",
                 subtitle: "reused prompt tokens",
                 value: String(format: "%.0f%%", metrics.prefixCacheHitRate * 100.0),
                 tint: palette.textPrimary
             )
-            Divider().overlay(palette.border)
+            if !compact { Divider().overlay(palette.border) }
+            Spacer(minLength: 0)
             compositorRow(
                 title: "Speculative accept rate",
                 subtitle: "draft token acceptance",
                 value: String(format: "%.0f%%", metrics.speculativeAcceptRate * 100.0),
                 tint: palette.textPrimary
             )
-            Divider().overlay(palette.border)
+            if !compact { Divider().overlay(palette.border) }
+            Spacer(minLength: 0)
             compositorRow(
                 title: "Speedup vs single-Mac",
                 subtitle: "coordinator alone = 1.0×",
                 value: String(format: "%.1f×", metrics.speedupVsSingleMac),
                 tint: palette.green
             )
-            Divider().overlay(palette.border)
+            if !compact { Divider().overlay(palette.border) }
+            Spacer(minLength: 0)
             compositorRow(
                 title: "Draft depth",
                 subtitle: "adaptive, 0–4 · exact rollback",
                 value: "\(metrics.draftDepth)",
                 tint: palette.textPrimary
             )
-            Divider().overlay(palette.border)
+            if !compact { Divider().overlay(palette.border) }
+            Spacer(minLength: 0)
             HStack {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Parity gate")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
-                    Text("vs single-Mac reference")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(palette.textMuted)
+                    if !compact {
+                        Text("vs single-Mac reference")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(palette.textMuted)
+                    }
                 }
                 Spacer()
                 Button(action: onRunParity) {
@@ -526,7 +582,8 @@ public struct CompositorMetricsCard: View {
                 .disabled(isBusy)
             }
         }
-        .padding(7)
+        .padding(compact ? 5 : 7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
@@ -535,11 +592,13 @@ public struct CompositorMetricsCard: View {
         HStack {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                Text(subtitle)
-                    .font(.system(size: 9.5, design: .monospaced))
-                    .foregroundStyle(palette.textMuted)
+                if !compact {
+                    Text(subtitle)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(palette.textMuted)
+                }
             }
             Spacer()
             Text(value)
@@ -632,7 +691,7 @@ public struct TopologyCanvasCard: View {
                             ctx.fill(Path(ellipseIn: rect), with: .color(dotColor))
                         }
                     }
-                    .frame(height: 40)
+                    .frame(minHeight: 40, maxHeight: .infinity)
 
                     HStack(alignment: .top, spacing: 6) {
                         ForEach(nodes) { node in
@@ -654,6 +713,7 @@ public struct TopologyCanvasCard: View {
             }
         }
         .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
@@ -665,6 +725,7 @@ public struct LiveSelfHealFeedCard: View {
     let palette: HiveDeckPalette
     let onRunDoctor: () -> Void
     let onSimulateSelfHeal: () -> Void
+    var compact: Bool = false
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -701,7 +762,7 @@ public struct LiveSelfHealFeedCard: View {
                             Text(entry.message)
                                 .font(.system(size: 9.5, design: .monospaced))
                                 .foregroundStyle(entry.isAlert ? palette.amber : palette.textSecondary)
-                                .lineLimit(2)
+                                .lineLimit(compact ? 1 : 2)
                             Spacer(minLength: 0)
                         }
                     }
@@ -709,6 +770,7 @@ public struct LiveSelfHealFeedCard: View {
             }
         }
         .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.card, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.border, lineWidth: 1))
     }
