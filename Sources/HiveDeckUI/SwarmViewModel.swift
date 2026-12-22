@@ -643,8 +643,8 @@ public final class SwarmViewModel {
 
     /// Keeps every displayed link in step with what is confirmed right now. Runs once a second.
     /// A peer shows the link its newest path evidence confirms, or unknown when that evidence no longer identifies an
-    /// interface. Without evidence, a THUNDERBOLT label is still dropped once Thunderbolt has no carrier (bridge status
-    /// inactive, even when its flags say UP and RUNNING), in favor of the kernel route to the peer or unknown.
+    /// interface. Without evidence, whatever label it had is replaced by the current kernel route to the peer, or unknown
+    /// when no route identifies a link (including while its name is still being resolved).
     /// Offline peers have no path. This Mac's own label follows its peers. Nothing is inferred from which links have
     /// carrier, and callers cannot supply a replacement: the closures only stand in for the live lookups.
     /// observedLink returns .unknown for evidence that identifies no interface, and nil for no evidence.
@@ -668,18 +668,9 @@ public final class SwarmViewModel {
                 if peer.linkType != .unknown { show(.unknown) }
                 continue
             }
-            let evidence = observed(peer.id)
-            if let link = usable(evidence) {
-                if link != peer.linkType { show(link) }
-            } else if evidence != nil {
-                if peer.linkType != .unknown { show(.unknown) }
-            } else if peer.linkType == .thunderbolt && !thunderboltUp {
-                if let link = usable(routed(peer.hostAddress)) {
-                    show(link)
-                } else if routeLink != nil || InterfaceClassifier.isResolutionSettled(forRemoteHost: peer.hostAddress) {
-                    show(.unknown) // otherwise wait for a name that is still resolving
-                }
-            }
+            // Only a peer without evidence is judged by the route to its listed address.
+            let link = usable(observed(peer.id) ?? routed(peer.hostAddress)) ?? .unknown
+            if link != peer.linkType { show(link) }
         }
 
         guard let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }) else { return }

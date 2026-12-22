@@ -1130,10 +1130,10 @@ struct HiveDeckTestSuite {
         #expect(vm.availableLinks == [.wifi])
         #expect(!vm.availableLinks.contains(.thunderbolt))
 
-        // Thunderbolt still up: nothing is relabeled.
+        // Injected: Thunderbolt still up and routing to both peers: nothing is relabeled.
         let (vm2, dir2) = makePass9ViewModel("p9-keep")
         defer { try? FileManager.default.removeItem(at: dir2) }
-        vm2.reconcileLocalInterfaceState(thunderboltUp: true)
+        vm2.reconcileLocalInterfaceState(thunderboltUp: true, routeLink: { $0.hasSuffix(".invalid") ? .thunderbolt : nil })
         #expect(vm2.availableLinks == [.thunderbolt])
     }
 
@@ -1220,8 +1220,8 @@ struct HiveDeckTestSuite {
         vm.plan.nodes.append(peer("peer-p10-c", "Node-C", .wifi)) // already on Wi-Fi: path did not change
         if let l = vm.plan.nodes.firstIndex(where: { $0.isLocal }) { vm.plan.nodes[l].linkType = .thunderbolt }
 
-        // Bridge inactive (status), Ethernet also has carrier, but the route to Node-B goes over Wi-Fi.
-        let routes: [String: LinkType] = ["peer-p10-b.invalid": .wifi]
+        // Bridge inactive (status), Ethernet also has carrier, but the routes to both peers go over Wi-Fi.
+        let routes: [String: LinkType] = ["peer-p10-b.invalid": .wifi, "peer-p10-c.invalid": .wifi]
         for _ in 0..<4 {
             vm.reconcileLocalInterfaceState(
                 thunderboltUp: InterfaceClassifier.carrierActive(flagsUpAndRunning: true, linkStateActive: false),
@@ -2035,5 +2035,74 @@ struct HiveDeckTestSuite {
             distributionMode: .pipeline, members: [ClusterRosterMember(from: seen)]
         ), localNodeID: vm.identity.nodeID)
         #expect(merged.nodes.first(where: { $0.isLocal })?.linkType == .wifi)
+    }
+
+    // MARK: - Pass 16: no evidence means the current route, or unknown
+
+    @Test("Pass 16: online Wi-Fi and Ethernet peers without path evidence do not keep their labels after Thunderbolt is lost")
+    @MainActor
+    func testPeersWithoutEvidenceDoNotKeepUnconfirmedLabels() {
+        // Real: the (empty) evidence store and the decision. Injected: Thunderbolt carrier and route answers.
+        let ids = ["p16-wifi", "p16-ethernet", "p16-thunderbolt"]
+        let before: [LinkType] = [.wifi, .ethernet, .thunderbolt]
+        func labels(up: Bool, route: [LinkType?]) -> [LinkType] {
+            let (vm, dir) = makePass14ViewModel(zip(ids, before).map { pass14Peer($0, $1) })
+            defer { try? FileManager.default.removeItem(at: dir) }
+            #expect(ids.allSatisfy { vm.discovery.currentPathLink(for: $0) == nil })
+            vm.reconcileLocalInterfaceState(thunderboltUp: up, routeLink: { host in
+                ids.firstIndex { host == $0 + ".invalid" }.flatMap { route[$0] }
+            })
+            let shown = ids.compactMap { id in vm.plan.nodes.first(where: { $0.id == id })?.linkType }
+            // This Mac and the header claim no link that no peer is confirmed on.
+            if shown.allSatisfy({ $0 == .unknown }) {
+                #expect(vm.plan.nodes.first(where: { $0.isLocal })?.linkType == .unknown)
+                #expect(vm.availableLinks == [.unknown])
+            }
+            return shown
+        }
+        // Thunderbolt lost, nothing identifies a path.
+        #expect(labels(up: false, route: [nil, nil, nil]) == [.unknown, .unknown, .unknown])
+        // The current route replaces the label, also when it agrees with it.
+        #expect(labels(up: false, route: [.ethernet, .wifi, .wifi]) == [.ethernet, .wifi, .wifi])
+        #expect(labels(up: false, route: [.wifi, .ethernet, nil]) == [.wifi, .ethernet, .unknown])
+        // A route over Thunderbolt without carrier confirms nothing.
+        #expect(labels(up: false, route: [.thunderbolt, .thunderbolt, .thunderbolt]) == [.unknown, .unknown, .unknown])
+        // The same holds while Thunderbolt is up.
+        #expect(labels(up: true, route: [nil, nil, nil]) == [.unknown, .unknown, .unknown])
+        #expect(labels(up: true, route: [.thunderbolt, nil, .ethernet]) == [.thunderbolt, .unknown, .ethernet])
+    }
+
+    @Test("Pass 16: without evidence the label is this Mac's real kernel route to the peer address")
+    @MainActor
+    func testPeerWithoutEvidenceShowsRealRoute() throws {
+        // Real, read-only: evidence store, kernel route and carrier, compared with /sbin/route. No packet is sent.
+        // Injected: the starting labels and Thunderbolt loss. Whatever route this Mac has is used; not a Wi-Fi proof.
+        let address = "192.0.2.1"
+        var expected = LinkType.unknown
+        if let name = try systemRouteInterface(address) {
+            let link = InterfaceClassifier.classify(interfaceName: name)
+            if link != .loopback, link != .thunderbolt, InterfaceClassifier.isLinkCarrierActive(link) { expected = link }
+        }
+        for old in [LinkType.wifi, .ethernet, .thunderbolt, .unknown] {
+            var peer = pass14Peer("p16-real", old)
+            peer.hostAddress = address
+            let (vm, dir) = makePass14ViewModel([peer])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            vm.reconcileLocalInterfaceState(thunderboltUp: false)
+            #expect(vm.plan.nodes.first(where: { $0.id == "p16-real" })?.linkType == expected, "from \(old.rawValue)")
+        }
+    }
+
+    @Test("Pass 16: a resolved peer name is renewed before it expires, so its label does not blink")
+    func testResolvedNameIsRenewedBeforeExpiry() {
+        // Real: resolution of localhost. Injected: the clock.
+        let cache = InterfaceClassifier.ResolutionCache()
+        #expect(cache.isAging("localhost"))
+        #expect(!cache.resolveNow("localhost").isEmpty)
+        let now = Date()
+        #expect(!cache.isAging("localhost", now: now.addingTimeInterval(5)))
+        #expect(cache.isAging("localhost", now: now.addingTimeInterval(12)))
+        #expect(cache.cached("localhost", now: now.addingTimeInterval(12)) != nil)
+        #expect(cache.cached("localhost", now: now.addingTimeInterval(21)) == nil)
     }
 }

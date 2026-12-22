@@ -292,10 +292,16 @@ public enum InterfaceClassifier {
         let ttl: TimeInterval = 20
 
         /// nil when not resolved recently; empty when the name does not resolve.
-        func cached(_ host: String) -> [NumericAddress]? {
+        func cached(_ host: String, now: Date = Date()) -> [NumericAddress]? {
             lock.lock(); defer { lock.unlock() }
-            guard let e = entries[host], Date().timeIntervalSince(e.at) < ttl else { return nil }
+            guard let e = entries[host], now.timeIntervalSince(e.at) < ttl else { return nil }
             return e.addresses
+        }
+
+        /// True in the second half of an entry's life: renewing it then avoids a gap in which the name looks unresolved.
+        func isAging(_ host: String, now: Date = Date()) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return entries[host].map { now.timeIntervalSince($0.at) >= ttl / 2 } ?? true
         }
 
         func refreshInBackground(_ host: String) {
@@ -321,18 +327,12 @@ public enum InterfaceClassifier {
     }
 
     /// Non-blocking resolution: numeric addresses returned directly; hostnames served from cache, with a background
-    /// refresh on miss/expiry. nil means not resolved yet; empty means the name does not resolve.
+    /// refresh on a miss and before expiry. nil means not resolved yet; empty means the name does not resolve.
     static func cachedAddresses(_ host: String) -> [NumericAddress]? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if let numeric = NumericAddress(trimmed) { return [numeric] }
-        if let hit = ResolutionCache.shared.cached(trimmed) { return hit }
-        ResolutionCache.shared.refreshInBackground(trimmed)
-        return nil
-    }
-
-    /// False while a hostname is still being resolved in the background, so "no route yet" is not read as "no route".
-    public static func isResolutionSettled(forRemoteHost host: String) -> Bool {
-        cachedAddresses(host) != nil
+        if ResolutionCache.shared.isAging(trimmed) { ResolutionCache.shared.refreshInBackground(trimmed) }
+        return ResolutionCache.shared.cached(trimmed)
     }
 
     /// Route lookup for a peer host using only cached resolution (safe on the main thread).
