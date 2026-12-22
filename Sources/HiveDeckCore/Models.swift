@@ -219,7 +219,7 @@ public struct SwarmNode: Codable, Equatable, Identifiable, Sendable {
         memoryTotalGB: Double,
         hostAddress: String,
         port: UInt16 = 0,
-        linkType: LinkType = .loopback,
+        linkType: LinkType = .unknown,
         linkRTTMs: Double = 0.2,
         linkGoodputGbps: Double = 10.0,
         computeRole: ComputeRole = .standby,

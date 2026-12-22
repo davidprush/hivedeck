@@ -442,7 +442,11 @@ public final class SwarmViewModel {
         }
         discovery.setOnPeerLinkChanged { [weak self] peerID, host, port, linkType in
             Task { @MainActor in
-                self?.applyPeerPathInUse(peerID: peerID, host: host, port: port, linkType: linkType)
+                guard let self else { return }
+                // A path without an interface can still be known: it stays on this Mac.
+                let onThisMac = linkType == .unknown
+                    && (self.discovery.currentPath(for: peerID) == .loopback || InterfaceClassifier.isOnThisMac(host: host))
+                self.applyPeerPathInUse(peerID: peerID, host: host, port: port, linkType: onThisMac ? .loopback : linkType)
             }
         }
         discovery.setOnPeerEndpointUpdated { [weak self] peerID, host, port in
@@ -494,6 +498,12 @@ public final class SwarmViewModel {
                     }
                 } else if let prevLocal = prevPlan.nodes.first(where: { $0.id == self.identity.nodeID }) {
                     merged.nodes.insert(prevLocal, at: 0)
+                }
+                // A roster cannot give a usable address for its sender; use the one this Mac saw it connect from.
+                for endpoint in self.discovery.allKnownEndpoints() {
+                    if let idx = merged.nodes.firstIndex(where: { $0.id == endpoint.nodeID && !$0.isLocal && $0.hostAddress.isEmpty }) {
+                        merged.nodes[idx].hostAddress = endpoint.host
+                    }
                 }
                 let membershipOrRolesChanged = !merged.hasIdenticalMembershipAndRoles(as: prevPlan) || merged.visibleNodes.count != prevCount
                 self.plan = merged
@@ -645,6 +655,7 @@ public final class SwarmViewModel {
     /// A peer shows the link its newest path evidence confirms, or unknown when that evidence no longer identifies an
     /// interface. Without evidence, whatever label it had is replaced by the current kernel route to the peer, or unknown
     /// when no route identifies a link (including while its name is still being resolved).
+    /// LOCAL is shown only for a peer this Mac confirms is on this Mac: by its path evidence or its listed address.
     /// Offline peers have no path. This Mac's own label follows its peers. Nothing is inferred from which links have
     /// carrier, and callers cannot supply a replacement: the closures only stand in for the live lookups.
     /// observedLink returns .unknown for evidence that identifies no interface, and nil for no evidence.
@@ -653,14 +664,14 @@ public final class SwarmViewModel {
         observedLink: ((String) -> LinkType?)? = nil,
         routeLink: ((String) -> LinkType?)? = nil
     ) {
-        let observed = observedLink ?? { [discovery] id in discovery.currentPathLink(for: id) }
+        let observed = observedLink ?? { [discovery] id in discovery.currentPath(for: id) }
         let routed = routeLink ?? { host in InterfaceClassifier.cachedRouteLinkType(forRemoteHost: host) }
         func usable(_ l: LinkType?) -> LinkType? {
             guard let l, l != .loopback, l != .unknown, l != .thunderbolt || thunderboltUp else { return nil }
             return l
         }
 
-        for peer in plan.nodes where !peer.isLocal && peer.lifecycleState != .removed && peer.linkType != .loopback {
+        for peer in plan.nodes where !peer.isLocal && peer.lifecycleState != .removed {
             func show(_ link: LinkType) {
                 applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: link)
             }
@@ -668,8 +679,16 @@ public final class SwarmViewModel {
                 if peer.linkType != .unknown { show(.unknown) }
                 continue
             }
-            // Only a peer without evidence is judged by the route to its listed address.
-            let link = usable(observed(peer.id) ?? routed(peer.hostAddress)) ?? .unknown
+            let evidence = observed(peer.id)
+            let link: LinkType
+            if let confirmed = usable(evidence) {
+                link = confirmed
+            } else if evidence == .loopback || InterfaceClassifier.isOnThisMac(host: peer.hostAddress) {
+                link = .loopback
+            } else {
+                // Only a peer without evidence is judged by the route to its listed address.
+                link = evidence == nil ? usable(routed(peer.hostAddress)) ?? .unknown : .unknown
+            }
             if link != peer.linkType { show(link) }
         }
 
@@ -869,7 +888,7 @@ public final class SwarmViewModel {
             changed = true
         }
         // The interface carrying this path is not known: an earlier label no longer applies.
-        if linkType == .unknown && previousLink != .unknown && previousLink != .loopback {
+        if linkType == .unknown && previousLink != .unknown {
             plan.nodes[idx].linkType = .unknown
             plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: .unknown)
             changed = true
@@ -881,7 +900,7 @@ public final class SwarmViewModel {
             plan.nodes[idx].port = port
             changed = true
         }
-        if linkType != .unknown && linkType != .loopback && previousLink != linkType {
+        if linkType != .unknown && previousLink != linkType {
             plan.nodes[idx].linkType = linkType
             plan.nodes[idx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: linkType)
             switch linkType {
@@ -893,12 +912,13 @@ public final class SwarmViewModel {
             changed = true
             if plan.nodes[idx].lifecycleState != .offline {
                 let better = LinkFallbackPolicy.priority(linkType) < LinkFallbackPolicy.priority(previousLink)
-                let fixed = previousLink == .unknown
+                let newlyKnown = previousLink == .unknown || previousLink == .loopback || linkType == .loopback
+                let fixed = newlyKnown
                     ? "\(name) path identified · \(linkType.rawValue)"
                     : better
                     ? "\(name) \(linkType.rawValue) path restored · switched back from \(previousLink.rawValue) · peer stays online"
                     : "\(name) \(previousLink.rawValue) path dropped · fell back to \(linkType.rawValue) · peer stays online"
-                if previousLink == .unknown {
+                if newlyKnown {
                     appendPathNote(fixed)
                 } else if eventFeed.first?.message != fixed {
                     appendFeed(kind: .link, roleTag: "DOCTOR", message: fixed)

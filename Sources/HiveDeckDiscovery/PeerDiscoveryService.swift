@@ -307,6 +307,11 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         lock.withLock { pathEvidence[nodeID] }?.link()
     }
 
+    /// Like currentPathLink, but .loopback when the evidence shows the peer is on this Mac.
+    public func currentPath(for nodeID: String) -> LinkType? {
+        lock.withLock { pathEvidence[nodeID] }?.path()
+    }
+
     /// Like currentPathLink, but nil unless a real link is confirmed.
     public func liveObservedLink(for nodeID: String) -> LinkType? {
         currentPathLink(for: nodeID).flatMap { $0 == .unknown ? nil : $0 }
@@ -331,8 +336,16 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         let incoming = PeerPathEvidence(source: .incoming(local: local, remote: remote), at: Date())
         let link = incoming.link(route: route, arrival: arrival)
         guard link != .unknown else {
-            // A newer arrival on an unidentified interface ends an older arrival's label.
-            lock.withLock { if case .incoming? = pathEvidence[nodeID]?.source { pathEvidence[nodeID] = incoming } }
+            // A newer arrival on an unidentified interface ends an older arrival's label. One that stayed on this Mac
+            // is evidence of its own, unless a working outgoing path is confirmed.
+            let current = lock.withLock { pathEvidence[nodeID] }
+            var replaces = false
+            if case .incoming? = current?.source {
+                replaces = true
+            } else if incoming.path(route: route, arrival: arrival) == .loopback {
+                replaces = current.map { $0.unanswered || $0.path(route: route, arrival: arrival) == .unknown } ?? true
+            }
+            if replaces { lock.withLock { pathEvidence[nodeID] = incoming } }
             return nil
         }
         if let current = lock.withLock({ pathEvidence[nodeID] }), case .outgoing = current.source,
@@ -801,9 +814,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             remoteHost: trimmedHost, connectedAddress: connectedAddress
         )
         resetLinkObservations(nodeID: reply.nodeID)
-        if pairedLink != .loopback {
-            noteOutgoingPath(nodeID: reply.nodeID, target: connectedAddress ?? trimmedHost)
-        }
+        noteOutgoingPath(nodeID: reply.nodeID, target: connectedAddress ?? trimmedHost)
 
         let node = SwarmNode(
             id: reply.nodeID,
@@ -1059,9 +1070,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 thunderboltHasCarrier: InterfaceClassifier.isLinkCarrierActive(.thunderbolt)
             )
             let link = outbound.link
-            if link != .loopback {
-                noteOutgoingPath(nodeID: endpoint.nodeID, target: primary.connectedAddress ?? endpoint.host)
-            }
+            noteOutgoingPath(nodeID: endpoint.nodeID, target: primary.connectedAddress ?? endpoint.host)
             if link == .unknown {
                 reportLinkUndetermined(nodeID: endpoint.nodeID, host: endpoint.host, port: endpoint.port)
             } else if link != .loopback {
@@ -1218,7 +1227,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     // The route back to the sender is not used: replies can leave through a different interface.
                     let addresses = KernelPathLookup.arrivalAddresses(of: conn)
                     let inboundLink = KernelPathLookup.arrivalLink(localAddress: addresses.local, remoteAddress: addresses.remote)
-                    var inboundConfirmed = inboundLink != .loopback
+                    var inboundConfirmed = true
                     if first.nodeID.isEmpty || first.nodeID == identity.nodeID {
                         inboundConfirmed = false
                     }
@@ -1326,7 +1335,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 let arrival = KernelPathLookup.arrivalAddresses(of: conn)
                 let joinerLink = KernelPathLookup.arrivalLink(localAddress: arrival.local, remoteAddress: arrival.remote)
                 resetLinkObservations(nodeID: verifyMsg.nodeID)
-                if let local = arrival.local, joinerLink != .loopback {
+                if let local = arrival.local {
                     _ = noteIncomingPath(nodeID: verifyMsg.nodeID, local: local, remote: arrival.remote)
                 }
 

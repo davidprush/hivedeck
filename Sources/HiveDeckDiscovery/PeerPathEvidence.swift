@@ -21,26 +21,36 @@ struct PeerPathEvidence: Sendable {
     /// long. It never outlives newer evidence: any newer outgoing or incoming result replaces it at once.
     static let incomingLifetime: TimeInterval = 8
 
-    static let currentRoute: @Sendable (String) -> LinkType = { InterfaceClassifier.classifyPathInUse(remoteHost: $0, interfaceName: nil) }
+    static let currentRoute: @Sendable (String) -> LinkType = {
+        InterfaceClassifier.isOnThisMac(host: $0) ? .loopback : InterfaceClassifier.classifyPathInUse(remoteHost: $0, interfaceName: nil)
+    }
     static let currentArrival: @Sendable (String, String?) -> LinkType = {
         let link = KernelPathLookup.arrivalLink(localAddress: $0, remoteAddress: $1)
         return link == .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt) ? .unknown : link
     }
 
-    /// Link confirmed right now, or .unknown.
+    /// Network link confirmed right now, or .unknown. A path that stays on this Mac uses no link.
     func link(
         now: Date = Date(),
         route: (String) -> LinkType = currentRoute,
         arrival: (String, String?) -> LinkType = currentArrival
     ) -> LinkType {
-        let link: LinkType
+        let path = path(now: now, route: route, arrival: arrival)
+        return path == .loopback ? .unknown : path
+    }
+
+    /// Like link, but .loopback when the path is confirmed to stay on this Mac.
+    func path(
+        now: Date = Date(),
+        route: (String) -> LinkType = currentRoute,
+        arrival: (String, String?) -> LinkType = currentArrival
+    ) -> LinkType {
         switch source {
         case .outgoing(let target):
-            link = route(target)
+            return route(target)
         case .incoming(let local, let remote):
             guard now.timeIntervalSince(at) < Self.incomingLifetime else { return .unknown }
-            link = arrival(local, remote)
+            return arrival(local, remote)
         }
-        return link == .loopback ? .unknown : link
     }
 }

@@ -2105,4 +2105,117 @@ struct HiveDeckTestSuite {
         #expect(cache.cached("localhost", now: now.addingTimeInterval(12)) != nil)
         #expect(cache.cached("localhost", now: now.addingTimeInterval(21)) == nil)
     }
+
+    // MARK: - Pass 17: LOCAL only when this Mac confirms it
+
+    @Test("Pass 17: a loopback label from another Mac's roster is not kept unless this Mac confirms it")
+    @MainActor
+    func testRosterLoopbackLabelIsNotKept() throws {
+        // Injected: the rosters and the absence of a route. Real: the merge, the evidence store, this Mac's addresses.
+        let own = try #require(realLocalAddress())
+        func shown(host: String, newerEpoch: Bool) throws -> (merged: LinkType, reconciled: LinkType, header: [LinkType]) {
+            let (vm, dir) = makePass14ViewModel([])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            var peer = pass14Peer("p17-roster", .loopback)
+            peer.hostAddress = host
+            vm.plan = vm.plan.merging(roster: ClusterRosterSnapshot(
+                clusterID: "p17", epoch: vm.plan.revision + (newerEpoch ? 1 : 0), modelID: "", estimatedModelGB: 0.25,
+                distributionMode: .pipeline, members: [ClusterRosterMember(from: peer)]
+            ), localNodeID: vm.identity.nodeID)
+            let merged = try #require(vm.plan.nodes.first(where: { $0.id == "p17-roster" })).linkType
+            vm.reconcileLocalInterfaceState(routeLink: { _ in nil })
+            return (merged, try #require(vm.plan.nodes.first(where: { $0.id == "p17-roster" })).linkType, vm.availableLinks)
+        }
+        for newer in [true, false] {
+            // "localhost" is what every Mac lists for itself, so in a roster it means the sender's Mac.
+            for host in ["p17-roster.invalid", "192.0.2.1", "localhost"] {
+                let result = try shown(host: host, newerEpoch: newer)
+                #expect(result.merged == .unknown, "\(host) newer: \(newer)")
+                #expect(result.reconciled == .unknown, "\(host) newer: \(newer)")
+                #expect(result.header == [.unknown], "\(host) newer: \(newer)")
+            }
+            // The sender lists the peer at an address this Mac owns: confirmed here, after the merge.
+            let result = try shown(host: own.address, newerEpoch: newer)
+            #expect(result.merged == .unknown)
+            #expect(result.reconciled == .loopback)
+        }
+    }
+
+    @Test("Pass 17: an online peer labeled LOCAL without confirmation follows evidence, then route, then unknown")
+    @MainActor
+    func testUnconfirmedLoopbackLabelIsRechecked() {
+        // Injected: the starting label, evidence, routes and Thunderbolt carrier. Real: this Mac's address check.
+        let steps: [(up: Bool, evidence: LinkType?, route: LinkType?, shown: LinkType)] = [
+            (true, nil, nil, .unknown), (false, nil, nil, .unknown), (true, nil, .ethernet, .ethernet),
+            (true, nil, .wifi, .wifi), (true, .wifi, .ethernet, .wifi), (true, .unknown, .ethernet, .unknown),
+            (false, nil, .thunderbolt, .unknown), (true, .thunderbolt, nil, .thunderbolt)
+        ]
+        for step in steps {
+            let (vm, dir) = makePass14ViewModel([pass14Peer("p17-online", .loopback)])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            for _ in 0..<3 {
+                vm.reconcileLocalInterfaceState(thunderboltUp: step.up, observedLink: { _ in step.evidence }, routeLink: { _ in step.route })
+            }
+            #expect(vm.plan.nodes.first(where: { $0.id == "p17-online" })?.linkType == step.shown)
+            #expect(vm.availableLinks == [step.shown])
+            #expect(!vm.eventFeed.contains { $0.message.contains("switched back from") || $0.message.contains("fell back") })
+        }
+    }
+
+    @Test("Pass 17: an offline peer labeled LOCAL shows unknown")
+    @MainActor
+    func testOfflineLoopbackLabelIsUnknown() {
+        // Injected: the starting label, listed address and offline state. Real: evidence store, route, address check.
+        for host in ["p17-offline.invalid", "localhost", "127.0.0.1"] {
+            var peer = pass14Peer("p17-offline", .loopback)
+            peer.hostAddress = host
+            peer.lifecycleState = .offline
+            let (vm, dir) = makePass14ViewModel([peer])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            vm.reconcileLocalInterfaceState()
+            #expect(vm.plan.nodes.first(where: { $0.id == "p17-offline" })?.linkType == .unknown, "\(host)")
+            #expect(!vm.availableLinks.contains(.loopback))
+        }
+    }
+
+    @Test("Pass 17: a genuine same-Mac peer shows LOCAL and keeps it")
+    @MainActor
+    func testGenuineLoopbackPeerStaysLocal() async throws {
+        let own = try #require(realLocalAddress())
+        // Real: address check and route lookup. Injected: the starting label and listed address.
+        for start in [LinkType.loopback, .unknown, .ethernet] {
+            for host in ["localhost", "127.0.0.1", "::1", own.address] {
+                var peer = pass14Peer("p17-same", start)
+                peer.hostAddress = host
+                let (vm, dir) = makePass14ViewModel([peer])
+                defer { try? FileManager.default.removeItem(at: dir) }
+                for _ in 0..<3 {
+                    vm.reconcileLocalInterfaceState()
+                    #expect(vm.plan.nodes.first(where: { $0.id == "p17-same" })?.linkType == .loopback, "\(start.rawValue) \(host)")
+                }
+                #expect(vm.availableLinks == [.loopback])
+            }
+        }
+
+        // Path evidence alone, with a listed address that says nothing. Injected: the peer's list entry.
+        let (vm, dir) = makePass14ViewModel([pass14Peer("p17-evidence", .unknown), pass14Peer("p17-paired", .unknown)])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func label(_ id: String) -> LinkType? { vm.plan.nodes.first(where: { $0.id == id })?.linkType }
+        // Injected: the event of an outgoing connection to this Mac's own real address.
+        vm.discovery.noteOutgoingPath(nodeID: "p17-evidence", target: own.address)
+        // Real: a peer pairs over TLS on loopback.
+        vm.discovery.setOnPeerPaired { _ in nil }
+        let (port, session) = try await vm.discovery.startHosting(port: 0, advertiseBonjour: false)
+        defer { vm.discovery.stopHosting() }
+        _ = try await makePass13Service("p17-paired").pairWithHost(host: "localhost", port: port, code: session.code)
+        for _ in 0..<3 {
+            vm.reconcileLocalInterfaceState()
+            #expect(label("p17-evidence") == .loopback)
+            #expect(label("p17-paired") == .loopback)
+        }
+        // Newer evidence that the peer is elsewhere ends LOCAL. Injected: a target that is not this Mac.
+        vm.discovery.noteOutgoingPath(nodeID: "p17-evidence", target: "192.0.2.1")
+        vm.reconcileLocalInterfaceState()
+        #expect(label("p17-evidence") != .loopback)
+    }
 }

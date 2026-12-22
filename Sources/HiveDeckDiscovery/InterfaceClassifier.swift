@@ -144,6 +144,20 @@ public enum InterfaceClassifier {
         host.lowercased() == "localhost" || NumericAddress(host)?.isLoopback == true
     }
 
+    /// True when a host is this Mac itself: a loopback host, or an address assigned to one of this Mac's interfaces.
+    /// A name counts only when every address it currently resolves to does (cached resolution, safe on the main thread).
+    public static func isOnThisMac(host: String) -> Bool {
+        if isLoopbackHost(host) { return true }
+        guard let addresses = cachedAddresses(host), !addresses.isEmpty else { return false }
+        let own = KernelPathLookup.localAddresses().map(\.address)
+        return addresses.allSatisfy { address in
+            // The same link-local address can exist on several interfaces and Macs, so its interface must match too.
+            address.isLoopback || own.contains {
+                $0.bytes == address.bytes && (!address.isIPv6LinkLocal || $0.scope == address.scope)
+            }
+        }
+    }
+
     /// Numeric IPv4 without any interface scope suffix ("a.b.c.d%en5" -> "a.b.c.d"), or nil if not a numeric IPv4.
     /// Network.framework can append the scope when describing the remote address of an accepted connection.
     static func numericIPv4(_ host: String) -> String? {

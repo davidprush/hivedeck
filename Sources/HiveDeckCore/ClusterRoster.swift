@@ -221,11 +221,12 @@ public extension SwarmPlan {
                     if (node.hostAddress.isEmpty || node.hostAddress == "localhost") && !prev.hostAddress.isEmpty && prev.hostAddress != "localhost" {
                         node.hostAddress = prev.hostAddress
                     }
-                } else if !node.isLocal && node.linkType != .loopback {
-                    // First seen through another Mac's roster: that label is the sender's path, not ours.
-                    // Leave it unknown (with the matching nominal bandwidth) until our own connection identifies it.
-                    node.linkType = .unknown
-                    node.linkGoodputGbps = 0.5
+                } else {
+                    node.dropSenderPath()
+                }
+                if !node.isLocal && node.hostAddress.lowercased() == "localhost" {
+                    // "localhost" in a roster is the sender's own Mac, not this one.
+                    node.hostAddress = existingByID[node.id]?.hostAddress ?? ""
                 }
                 mergedNodes.append(node)
             }
@@ -279,6 +280,7 @@ public extension SwarmPlan {
                     }
                 } else {
                     var added = member.toSwarmNode(localNodeID: localNodeID)
+                    added.dropSenderPath()
                     if added.computeRole == .coordinator && updatedNodes.contains(where: { $0.lifecycleState == .active && $0.computeRole == .coordinator }) {
                         added.computeRole = .shardedWorker
                         added.resilience.owner = false
@@ -302,5 +304,17 @@ public extension SwarmPlan {
         }
 
         return next
+    }
+}
+
+private extension SwarmNode {
+    /// For a peer first seen through another Mac's roster: its label, LOCAL included, is the sender's path, not ours.
+    /// It stays unknown (with the matching nominal bandwidth) until this Mac identifies the path itself, and the
+    /// sender's "localhost" is not an address of the peer.
+    mutating func dropSenderPath() {
+        guard !isLocal else { return }
+        linkType = .unknown
+        linkGoodputGbps = 0.5
+        if hostAddress.lowercased() == "localhost" { hostAddress = "" }
     }
 }
