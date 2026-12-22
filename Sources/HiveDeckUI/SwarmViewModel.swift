@@ -650,16 +650,33 @@ public final class SwarmViewModel {
         }
 
         var localCandidate: LinkType?
-        let stale = plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline && $0.linkType == .thunderbolt }
-        for peer in stale {
-            guard let alt = usable(observed(peer.id)) ?? usable(routed(peer.hostAddress)) ?? usable(remaining) else { continue }
+        let remotes = plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline }
+        for peer in remotes {
+            // Stale THUNDERBOLT labels, and earlier fallback labels that disagree with a live observation,
+            // are both corrected to the path actually carrying this peer's traffic.
+            let obs = usable(observed(peer.id))
+            if peer.linkType != .thunderbolt {
+                guard let obs, obs != peer.linkType else { continue }
+                applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: obs)
+                continue
+            }
+            let routed = usable(routed(peer.hostAddress))
+            let single = fallbackLink.flatMap { usable($0) } ?? {
+                let c = InterfaceClassifier.carrierActiveLinks().filter { usable($0) != nil }
+                return c.count == 1 ? c[0] : nil
+            }()
+            guard let alt = obs ?? routed ?? single else { continue }
             // applyPeerPathInUse only logs when the peer's displayed link actually changes.
             applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: alt)
             if localCandidate == nil { localCandidate = alt }
         }
         if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }), plan.nodes[localIdx].linkType == .thunderbolt {
             let peerLinks = Set(plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline }.map(\.linkType))
-            let localAlt = localCandidate ?? (peerLinks.count == 1 ? usable(peerLinks.first) : nil) ?? usable(remaining)
+            let remainingSingle: LinkType? = {
+                let c = InterfaceClassifier.carrierActiveLinks().filter { usable($0) != nil }
+                return c.count == 1 ? c[0] : nil
+            }()
+            let localAlt = localCandidate ?? (peerLinks.count == 1 ? usable(peerLinks.first) : nil) ?? usable(fallbackLink) ?? remainingSingle
             if let localAlt {
                 plan.nodes[localIdx].linkType = localAlt
                 plan.nodes[localIdx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: localAlt)

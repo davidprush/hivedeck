@@ -186,6 +186,27 @@ public enum InterfaceClassifier {
         return false
     }
 
+    /// Chooses the replacement link for a peer whose Thunderbolt path is gone, without guessing by preference order.
+    /// Order: link observed on the live authenticated connection, then the kernel route to the (resolved) peer address.
+    /// Only if neither is known and exactly one non-Thunderbolt link has carrier is that single remaining link used.
+    /// Returns nil when the real path cannot be determined (never picks Ethernet merely because it ranks above Wi-Fi).
+    public static func fallbackLinkForPeer(
+        host: String,
+        observedLink: LinkType?,
+        routeLink: ((String) -> LinkType?)? = nil,
+        carrierLinks: [LinkType]? = nil
+    ) -> LinkType? {
+        func usable(_ l: LinkType?) -> LinkType? {
+            guard let l, l != .thunderbolt, l != .loopback, l != .unknown else { return nil }
+            return l
+        }
+        if let o = usable(observedLink) { return o }
+        let route = routeLink ?? { h in routeLinkType(forRemoteHost: h) }
+        if let r = usable(route(host)) { return r }
+        let carriers = (carrierLinks ?? carrierActiveLinks()).filter { $0 != .thunderbolt && $0 != .loopback && $0 != .unknown }
+        return carriers.count == 1 ? carriers[0] : nil
+    }
+
     /// Link types that currently have active link status, excluding loopback.
     public static func carrierActiveLinks() -> [LinkType] {
         var result: [LinkType] = []
@@ -252,9 +273,39 @@ public enum InterfaceClassifier {
         return String(cString: name)
     }
 
+    /// Resolves a numeric IPv4 or a hostname (including Bonjour "<name>.local") to the IPv4 address used to reach it.
+    /// Numeric input is returned unchanged. Returns nil if the name does not resolve to IPv4.
+    public static func resolveIPv4(_ host: String) -> String? {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var probe = in_addr()
+        if inet_pton(AF_INET, trimmed, &probe) == 1 { return trimmed }
+        if trimmed.contains(":") { return nil } // IPv6 literal: route lookup handles IPv4 only
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(trimmed, nil, &hints, &result) == 0, let first = result else { return nil }
+        defer { freeaddrinfo(first) }
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let current = cursor {
+            if let sa = current.pointee.ai_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                var addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    return String(cString: buf)
+                }
+            }
+            cursor = current.pointee.ai_next
+        }
+        return nil
+    }
+
     /// Link type of the interface that can actually reach a peer host, if determinable.
+    /// Hostnames (e.g. Bonjour "<name>.local") are resolved to the IPv4 address actually used before the route lookup.
     public static func routeLinkType(forRemoteHost host: String) -> LinkType? {
-        guard let name = routeInterfaceName(forRemoteIPv4: host) else { return nil }
+        guard let ipv4 = resolveIPv4(host) else { return nil }
+        guard let name = routeInterfaceName(forRemoteIPv4: ipv4) else { return nil }
         let kind = classify(interfaceName: name)
         return (kind == .unknown || kind == .loopback) ? nil : kind
     }
