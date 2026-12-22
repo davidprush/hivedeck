@@ -109,20 +109,17 @@ public enum InterfaceClassifier {
         if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
             return .loopback
         }
-        // The NWConnection path names the local interface actually carrying this connection's traffic.
-        if let name = interfaceName {
-            let viaPath = classify(interfaceName: name)
-            if viaPath != .unknown && viaPath != .loopback {
-                return viaPath
-            }
-        }
-        // Resolve .local / hostnames to the IPv4 actually used, then match subnet or kernel route.
+        // interfaceName is intentionally ignored: callers must not pass NWPath.availableInterfaces,
+        // which lists interfaces available to the path, not the one carrying the traffic.
+        _ = interfaceName
+        // Resolve .local / hostnames to the IPv4 actually used, then use the kernel route (the carrying interface).
         if let ipv4 = cachedResolvedIPv4(remoteHost), !isLoopbackIPv4(ipv4) {
-            if let matched = matchInterfaceByIPv4Subnet(remoteIP: ipv4), matched != .unknown {
-                return matched
-            }
             if let routed = cachedRouteLinkType(forRemoteHost: ipv4) {
                 return routed
+            }
+            // Only if the route is unknown and exactly one distinct link type matches the subnet.
+            if let matched = unambiguousSubnetLink(remoteIP: ipv4) {
+                return matched
             }
         }
         // Unknown path: never label by interface preference (Thunderbolt, Ethernet, Wi-Fi ranking).
@@ -412,6 +409,46 @@ public enum InterfaceClassifier {
             return matched
         }
         return .unknown
+    }
+
+    /// Pure rule: a subnet match is usable only when all matching interfaces agree on one link type.
+    public static func unambiguousLink(fromSubnetMatches matches: [LinkType]) -> LinkType? {
+        let distinct = Set(matches.filter { $0 != .unknown && $0 != .loopback })
+        return distinct.count == 1 ? distinct.first : nil
+    }
+
+    /// Link type from subnet matching only if every matching local interface has the same link type.
+    static func unambiguousSubnetLink(remoteIP: String) -> LinkType? {
+        var targetAddr = in_addr()
+        guard inet_pton(AF_INET, remoteIP, &targetAddr) == 1 else { return nil }
+        let targetVal = targetAddr.s_addr
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return nil }
+        defer { freeifaddrs(first) }
+        var matches: [LinkType] = []
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            if let namePtr = current.pointee.ifa_name,
+               let addrPtr = current.pointee.ifa_addr,
+               let maskPtr = current.pointee.ifa_netmask,
+               addrPtr.pointee.sa_family == UInt8(AF_INET) {
+                let ifAddr = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                let mask = maskPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                if mask != 0 && (targetVal & mask) == (ifAddr & mask) {
+                    matches.append(classify(interfaceName: String(cString: namePtr)))
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return unambiguousLink(fromSubnetMatches: matches)
+    }
+
+    /// Interface carrying traffic to a remote host: the kernel route for the resolved remote IPv4.
+    /// Uses cached resolution only (safe on the main thread). Returns nil when it cannot be determined.
+    public static func carryingInterfaceLink(forRemoteHost host: String) -> LinkType? {
+        let lower = host.lowercased()
+        if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" { return .loopback }
+        return cachedRouteLinkType(forRemoteHost: host)
     }
 
     private static func matchInterfaceByIPv4Subnet(remoteIP: String) -> LinkType? {

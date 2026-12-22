@@ -41,7 +41,7 @@ public enum LinkProber {
                 case .ready:
                     if !gate.resumed {
                         gate.resumed = true
-                        let ifName = connection.currentPath?.availableInterfaces.first?.name
+                        let ifName: String? = nil // carrying interface comes from the kernel route
                         connection.cancel()
                         continuation.resume(returning: (true, ifName))
                     }

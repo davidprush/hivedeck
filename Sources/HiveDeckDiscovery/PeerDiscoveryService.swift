@@ -318,10 +318,12 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
     /// Interface of the live connection, classified only from that interface or the resolved peer subnet.
     /// Returns nil when the connection interface is unknown, so callers never substitute a preference ranking.
+    /// Link of the interface actually carrying traffic to the remote host, from the kernel route
+    /// for the resolved remote address. Never uses NWPath.availableInterfaces. nil when undetermined.
     static func liveConnectionLink(remoteHost: String, interfaceName: String?) -> LinkType? {
-        guard let interfaceName else { return nil }
-        let kind = InterfaceClassifier.classify(interfaceName: interfaceName)
-        return (kind == .unknown) ? nil : kind
+        _ = interfaceName
+        guard let kind = InterfaceClassifier.carryingInterfaceLink(forRemoteHost: remoteHost) else { return nil }
+        return kind == .unknown ? nil : kind
     }
 
     /// Restores previously persisted alternate paths for a peer (after relaunch).
@@ -908,7 +910,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             if !ack.nodeID.isEmpty && ack.nodeID != endpoint.nodeID {
                 return PeerExchangeResult(ok: false, interfaceName: nil)
             }
-            let ifName = conn.currentPath?.availableInterfaces.first?.name
+            let ifName: String? = nil // availableInterfaces lists usable interfaces, not the carrying one; route decides
 
             let expectedFP = pinnedFingerprint(for: ack.nodeID) ?? endpoint.tlsFingerprint
             if let peerStatus = ack.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
@@ -1121,7 +1123,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     cb?(first.nodeID, peerStatus.payload)
 
                     // Observe the local interface that accepted this authenticated inbound connection.
-                    let inboundIf = conn.currentPath?.availableInterfaces.first?.name
+                    let inboundIf: String? = nil // carrying interface comes from the kernel route to the remote address
                     let remoteAddr = remoteHostString(from: conn) ?? inboundHost
                     var inboundLink = Self.liveConnectionLink(remoteHost: remoteAddr, interfaceName: inboundIf)
                         ?? InterfaceClassifier.classifyPathInUse(remoteHost: remoteAddr, interfaceName: nil)

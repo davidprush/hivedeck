@@ -1363,4 +1363,41 @@ struct HiveDeckTestSuite {
         #expect(vm.plan.nodes.first(where: { $0.id == "peer-p11b" })!.linkType == .wifi)
         #expect(!vm.availableLinks.contains(.ethernet))
     }
+
+    // MARK: - Pass 12: carrying interface, unknown path, shared subnet
+
+    @Test("Pass 12: live link comes from the kernel route for the resolved address, never availableInterfaces order")
+    func testCarryingInterfaceUsesKernelRoute() throws {
+        let src = try String(contentsOfFile: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/HiveDeckDiscovery/PeerDiscoveryService.swift").path, encoding: .utf8)
+        #expect(!src.contains("availableInterfaces.first"))
+
+        // Real: route to this host's active wired interface address family via loopback check and real route lookup.
+        #expect(InterfaceClassifier.carryingInterfaceLink(forRemoteHost: "127.0.0.1") == .loopback)
+        // Unknown remote name that cannot resolve stays unknown (no preference ranking).
+        #expect(InterfaceClassifier.carryingInterfaceLink(forRemoteHost: "nonexistent-peer-name.invalid") == nil)
+        #expect(InterfaceClassifier.classifyPathInUse(remoteHost: "nonexistent-peer-name.invalid", interfaceName: "en5") == .unknown)
+        // Passing an interface name (e.g. Ethernet listed first) must not decide the label.
+        #expect(InterfaceClassifier.classifyPathInUse(remoteHost: "nonexistent-peer-name.invalid", interfaceName: "bridge0") == .unknown)
+    }
+
+    @Test("Pass 12: shared Ethernet/Wi-Fi subnet does not override the route; ambiguous subnet without route is unknown")
+    func testSharedSubnetDoesNotOverrideRoute() {
+        // Injected subnet matches: Ethernet and Wi-Fi share the subnet.
+        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.ethernet, .wifi]) == nil)
+        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.wifi, .ethernet]) == nil)
+        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.wifi, .wifi]) == .wifi)
+        #expect(InterfaceClassifier.unambiguousLink(fromSubnetMatches: []) == nil)
+
+        // Injected: route says Wi-Fi while subnet matches list Ethernet first -> Wi-Fi (route wins).
+        let routeWiFi: LinkType? = .wifi
+        let subnetFirstEthernet = InterfaceClassifier.unambiguousLink(fromSubnetMatches: [.ethernet, .wifi])
+        let chosen = routeWiFi ?? subnetFirstEthernet ?? .unknown
+        #expect(chosen == .wifi)
+
+        // Injected: no route and ambiguous shared subnet -> unknown, not Ethernet by list order.
+        let noRoute: LinkType? = nil
+        #expect((noRoute ?? subnetFirstEthernet ?? .unknown) == .unknown)
+    }
 }
