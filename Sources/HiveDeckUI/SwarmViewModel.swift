@@ -628,21 +628,42 @@ public final class SwarmViewModel {
         appendFeed(kind: .heartbeat, roleTag: "WITNESS", message: message)
     }
 
-    /// If this Mac no longer has a Thunderbolt interface up, any peer still labeled THUNDERBOLT cannot be
-    /// reached over Thunderbolt from here. Relabel those peers (and this Mac's own card) to the best
-    /// remaining local link, and log the fallback once per peer.
+    /// If this Mac's Thunderbolt path has no carrier (bridge status inactive, even when its flags still say
+    /// UP and RUNNING), any peer still labeled THUNDERBOLT cannot be reached over Thunderbolt from here.
+    /// Each such peer is relabeled to the path actually carrying its traffic: the link observed on its
+    /// authenticated connection, otherwise the interface the kernel routes to that peer, otherwise the
+    /// remaining link with carrier. Peers whose label does not change get no feed line.
     public func reconcileLocalInterfaceState(
-        thunderboltUp: Bool = InterfaceClassifier.isLinkUp(.thunderbolt),
-        fallbackLink: LinkType? = InterfaceClassifier.bestAvailableLink(excluding: .thunderbolt)
+        thunderboltUp: Bool = InterfaceClassifier.isLinkCarrierActive(.thunderbolt),
+        fallbackLink: LinkType? = nil,
+        observedLink: ((String) -> LinkType?)? = nil,
+        routeLink: ((String) -> LinkType?)? = nil
     ) {
-        guard !thunderboltUp, let alt = fallbackLink, alt != .thunderbolt, alt != .loopback, alt != .unknown else { return }
-        if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }), plan.nodes[localIdx].linkType == .thunderbolt {
-            plan.nodes[localIdx].linkType = alt
-            plan.nodes[localIdx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: alt)
+        guard !thunderboltUp else { return }
+        let observed = observedLink ?? { [discovery] id in discovery.activeLink(for: id) }
+        let routed = routeLink ?? { host in InterfaceClassifier.routeLinkType(forRemoteHost: host) }
+        let remaining = fallbackLink ?? InterfaceClassifier.carrierActiveLinks().first(where: { $0 != .thunderbolt })
+
+        func usable(_ l: LinkType?) -> LinkType? {
+            guard let l, l != .thunderbolt, l != .loopback, l != .unknown else { return nil }
+            return l
         }
+
+        var localCandidate: LinkType?
         let stale = plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline && $0.linkType == .thunderbolt }
         for peer in stale {
+            guard let alt = usable(observed(peer.id)) ?? usable(routed(peer.hostAddress)) ?? usable(remaining) else { continue }
+            // applyPeerPathInUse only logs when the peer's displayed link actually changes.
             applyPeerPathInUse(peerID: peer.id, host: peer.hostAddress, port: peer.port, linkType: alt)
+            if localCandidate == nil { localCandidate = alt }
+        }
+        if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }), plan.nodes[localIdx].linkType == .thunderbolt {
+            let peerLinks = Set(plan.nodes.filter { !$0.isLocal && $0.lifecycleState != .removed && $0.lifecycleState != .offline }.map(\.linkType))
+            let localAlt = localCandidate ?? (peerLinks.count == 1 ? usable(peerLinks.first) : nil) ?? usable(remaining)
+            if let localAlt {
+                plan.nodes[localIdx].linkType = localAlt
+                plan.nodes[localIdx].linkGoodputGbps = InterfaceClassifier.estimatedBandwidthGbps(for: localAlt)
+            }
         }
     }
 

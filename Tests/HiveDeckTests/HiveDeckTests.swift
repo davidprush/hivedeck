@@ -1166,4 +1166,70 @@ struct HiveDeckTestSuite {
         #expect(hb.count == 2)
         #expect(hb.first?.message.contains("offline") == true)
     }
+
+    // MARK: - Pass 10: inactive Thunderbolt bridge that stays UP/RUNNING
+
+    @Test("Pass 10: bridge UP+RUNNING with inactive link status is not treated as a usable Thunderbolt path")
+    func testInactiveBridgeStatusOverridesUpRunningFlags() throws {
+        // Flags UP and RUNNING but status inactive -> no carrier.
+        #expect(InterfaceClassifier.carrierActive(flagsUpAndRunning: true, linkStateActive: false) == false)
+        #expect(InterfaceClassifier.carrierActive(flagsUpAndRunning: true, linkStateActive: true) == true)
+        #expect(InterfaceClassifier.carrierActive(flagsUpAndRunning: false, linkStateActive: true) == false)
+
+        // Real read-only check against this build host's bridge, compared with ifconfig status.
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/sbin/ifconfig")
+        proc.arguments = ["bridge0"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        if !out.isEmpty {
+            let flagsUpRunning = out.contains("UP,") && out.contains("RUNNING")
+            let statusActive = out.contains("status: active")
+            let observed = InterfaceClassifier.linkStateActive(interfaceName: "bridge0")
+            #expect(observed != nil)
+            #expect(observed == statusActive)
+            if flagsUpRunning && !statusActive {
+                #expect(InterfaceClassifier.isLinkCarrierActive(.thunderbolt) == false)
+            }
+        }
+    }
+
+    @Test("Pass 10: unplugged Mac picks the path that reaches each peer (Wi-Fi route, not preferred Ethernet) and logs only changed peers")
+    @MainActor
+    func testInactiveBridgeRelabelsPerPeerRouteAndLogsOnlyChangedPeers() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-p10-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = FleetPersistenceStore(storeURL: tempDir.appendingPathComponent("fleet.json"))
+        let vm = SwarmViewModel(useFixtureSwarm: false, persistenceStore: store, autoStartNetworking: false)
+        func peer(_ id: String, _ name: String, _ link: LinkType) -> SwarmNode {
+            SwarmNode(id: id, displayName: name, chipName: "Apple Silicon · 16 GB", memoryTotalGB: 16,
+                      hostAddress: "\(id).invalid", port: 47821, linkType: link, linkRTTMs: 0.2,
+                      linkGoodputGbps: 20.0, computeRole: .shardedWorker, lifecycleState: .active, isLocal: false)
+        }
+        vm.plan.nodes.append(peer("peer-p10-b", "Node-B", .thunderbolt))
+        vm.plan.nodes.append(peer("peer-p10-c", "Node-C", .wifi)) // already on Wi-Fi: path did not change
+        if let l = vm.plan.nodes.firstIndex(where: { $0.isLocal }) { vm.plan.nodes[l].linkType = .thunderbolt }
+
+        // Bridge inactive (status), Ethernet also has carrier, but the route to Node-B goes over Wi-Fi.
+        let routes: [String: LinkType] = ["peer-p10-b.invalid": .wifi]
+        for _ in 0..<4 {
+            vm.reconcileLocalInterfaceState(
+                thunderboltUp: InterfaceClassifier.carrierActive(flagsUpAndRunning: true, linkStateActive: false),
+                fallbackLink: .ethernet,
+                observedLink: { _ in nil },
+                routeLink: { routes[$0] }
+            )
+        }
+        #expect(vm.plan.nodes.first(where: { $0.id == "peer-p10-b" })!.linkType == .wifi)
+        #expect(vm.plan.nodes.first(where: { $0.id == "peer-p10-c" })!.linkType == .wifi)
+        #expect(vm.availableLinks == [.wifi])
+        #expect(vm.plan.nodes.first(where: { $0.isLocal })!.linkType == .wifi)
+        #expect(vm.eventFeed.filter { $0.message.contains("Node-B THUNDERBOLT path dropped · fell back to WI-FI") }.count == 1)
+        #expect(vm.eventFeed.filter { $0.message.contains("Node-C") && $0.message.contains("fell back") }.count == 0)
+        #expect(vm.eventFeed.filter { $0.message.contains("ETHERNET") }.count == 0)
+    }
 }

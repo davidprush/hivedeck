@@ -929,8 +929,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         if primary.ok {
             var link = InterfaceClassifier.classifyPathInUse(remoteHost: endpoint.host, interfaceName: primary.interfaceName)
             // A Thunderbolt path cannot carry traffic once this Mac's Thunderbolt interface is down.
-            if link == .thunderbolt && !InterfaceClassifier.isLinkUp(.thunderbolt),
-               let alt = InterfaceClassifier.bestAvailableLink(excluding: .thunderbolt) {
+            if link == .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt),
+               let alt = InterfaceClassifier.routeLinkType(forRemoteHost: endpoint.host)
+                ?? InterfaceClassifier.carrierActiveLinks().first(where: { $0 != .thunderbolt }) {
                 link = alt
             }
             // If the peer recently reached us over another interface (e.g. it lost Thunderbolt and came in via Wi-Fi),
@@ -938,7 +939,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             if let inbound = lock.withLock({ self.inboundObservedLink[endpoint.nodeID] }),
                Date().timeIntervalSince(inbound.at) < 12.0,
                inbound.link != .loopback, inbound.link != .unknown {
-                if link == .thunderbolt && inbound.link != .thunderbolt && !InterfaceClassifier.isLinkUp(.thunderbolt) {
+                if link == .thunderbolt && inbound.link != .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt) {
                     link = inbound.link
                 } else if link == .unknown {
                     link = inbound.link
@@ -1089,8 +1090,9 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     let inboundIf = conn.currentPath?.availableInterfaces.first?.name
                     let remoteAddr = remoteHostString(from: conn) ?? inboundHost
                     var inboundLink = InterfaceClassifier.classifyPathInUse(remoteHost: remoteAddr, interfaceName: inboundIf)
-                    if inboundLink == .thunderbolt && !InterfaceClassifier.isLinkUp(.thunderbolt),
-                       let alt = InterfaceClassifier.bestAvailableLink(excluding: .thunderbolt) {
+                    if inboundLink == .thunderbolt && !InterfaceClassifier.isLinkCarrierActive(.thunderbolt),
+                       let alt = InterfaceClassifier.routeLinkType(forRemoteHost: remoteAddr)
+                        ?? InterfaceClassifier.carrierActiveLinks().first(where: { $0 != .thunderbolt }) {
                         inboundLink = alt
                     }
                     if inboundLink != .loopback && inboundLink != .unknown && !first.nodeID.isEmpty && first.nodeID != identity.nodeID {

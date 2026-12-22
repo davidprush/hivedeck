@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import SystemConfiguration
 import HiveDeckCore
 
 public struct DetectedInterface: Equatable, Sendable, Identifiable {
@@ -122,8 +123,140 @@ public enum InterfaceClassifier {
     }
 
     /// True when at least one up, running local interface of this link type exists.
+    /// NOTE: UP/RUNNING flags stay set on a Thunderbolt bridge whose cable is unplugged, so this
+    /// does NOT mean the link has carrier. Use isLinkCarrierActive for path decisions.
     public static func isLinkUp(_ link: LinkType) -> Bool {
         activeInterfaces().contains { $0.linkType == link }
+    }
+
+    /// Reads the link state for one interface from the SystemConfiguration dynamic store
+    /// (State:/Network/Interface/<name>/Link -> Active). Same unprivileged source behind ifconfig's status line.
+    /// Reports false for an inactive Thunderbolt bridge even while its flags still say UP and RUNNING.
+    /// Returns nil when no link state is published.
+    public static func linkStateActive(interfaceName: String) -> Bool? {
+        guard let store = SCDynamicStoreCreate(nil, "HiveDeckLinkState" as CFString, nil, nil) else { return nil }
+        let key = "State:/Network/Interface/" + interfaceName + "/Link"
+        guard let value = SCDynamicStoreCopyValue(store, key as CFString),
+              CFGetTypeID(value) == CFDictionaryGetTypeID() else { return nil }
+        let dict = unsafeBitCast(value, to: CFDictionary.self)
+        var raw: UnsafeRawPointer?
+        let activeKey = "Active" as CFString
+        guard CFDictionaryGetValueIfPresent(dict, Unmanaged.passUnretained(activeKey).toOpaque(), &raw), let raw else { return nil }
+        let object = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        if CFGetTypeID(object) == CFBooleanGetTypeID() {
+            return CFBooleanGetValue(unsafeBitCast(object, to: CFBoolean.self))
+        }
+        if CFGetTypeID(object) == CFNumberGetTypeID() {
+            var out: Int32 = 0
+            CFNumberGetValue(unsafeBitCast(object, to: CFNumber.self), .sInt32Type, &out)
+            return out != 0
+        }
+        return nil
+    }
+
+    /// Names of all interfaces (any address family) from getifaddrs.
+    static func allInterfaceNames() -> [String] {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return [] }
+        defer { freeifaddrs(first) }
+        var names: [String] = []
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            if let namePtr = current.pointee.ifa_name {
+                let name = String(cString: namePtr)
+                if !names.contains(name) { names.append(name) }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return names
+    }
+
+    /// Pure decision rule: carries traffic only if UP/RUNNING and link status is not inactive.
+    /// Unknown link status falls back to the flags.
+    public static func carrierActive(flagsUpAndRunning: Bool, linkStateActive: Bool?) -> Bool {
+        guard flagsUpAndRunning else { return false }
+        return linkStateActive ?? true
+    }
+
+    /// True when at least one interface of this link type publishes an active link status.
+    public static func isLinkCarrierActive(_ link: LinkType) -> Bool {
+        for name in allInterfaceNames() where classify(interfaceName: name) == link {
+            if linkStateActive(interfaceName: name) == true { return true }
+        }
+        return false
+    }
+
+    /// Link types that currently have active link status, excluding loopback.
+    public static func carrierActiveLinks() -> [LinkType] {
+        var result: [LinkType] = []
+        for name in allInterfaceNames() {
+            let kind = classify(interfaceName: name)
+            guard kind != .loopback, kind != .unknown else { continue }
+            if linkStateActive(interfaceName: name) == true, !result.contains(kind) { result.append(kind) }
+        }
+        return result.sorted { priority($0) < priority($1) }
+    }
+
+    /// Interface the kernel routes traffic to for a numeric remote IPv4 (longest prefix match in NET_RT_DUMP).
+    public static func routeInterfaceName(forRemoteIPv4 host: String) -> String? {
+        var target = in_addr()
+        guard inet_pton(AF_INET, host, &target) == 1 else { return nil }
+        let targetVal = UInt32(bigEndian: target.s_addr)
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0]
+        var len = 0
+        guard sysctl(&mib, 6, nil, &len, nil, 0) == 0, len > 0 else { return nil }
+        var buf = [UInt8](repeating: 0, count: len)
+        let rc = buf.withUnsafeMutableBytes { sysctl(&mib, 6, $0.baseAddress, &len, nil, 0) }
+        guard rc == 0 else { return nil }
+        var bestPrefix = -1
+        var bestIndex: UInt16?
+        buf.withUnsafeBytes { raw in
+            var off = 0
+            while off + MemoryLayout<rt_msghdr>.size <= len {
+                let hdr = raw.loadUnaligned(fromByteOffset: off, as: rt_msghdr.self)
+                let msglen = Int(hdr.rtm_msglen)
+                if msglen <= 0 { break }
+                defer { off += msglen }
+                let addrs = hdr.rtm_addrs
+                guard (addrs & RTA_DST) != 0 else { continue }
+                var saOff = off + MemoryLayout<rt_msghdr>.size
+                func nextSA(_ o: Int) -> Int {
+                    let l = Int(raw.load(fromByteOffset: o, as: UInt8.self))
+                    return o + (l == 0 ? 4 : ((l + 3) & ~3))
+                }
+                guard saOff + 8 <= len else { continue }
+                let fam = raw.load(fromByteOffset: saOff + 1, as: UInt8.self)
+                guard fam == UInt8(AF_INET) else { continue }
+                let dst = UInt32(bigEndian: raw.loadUnaligned(fromByteOffset: saOff + 4, as: UInt32.self))
+                var maskVal: UInt32 = 0
+                var cursor = nextSA(saOff)
+                if (addrs & RTA_GATEWAY) != 0 { cursor = nextSA(cursor) }
+                if (addrs & RTA_NETMASK) != 0, cursor < len {
+                    let l = Int(raw.load(fromByteOffset: cursor, as: UInt8.self))
+                    if l >= 8 { maskVal = UInt32(bigEndian: raw.loadUnaligned(fromByteOffset: cursor + 4, as: UInt32.self)) }
+                }
+                let isHost = (hdr.rtm_flags & RTF_HOST) != 0
+                let effectiveMask: UInt32 = isHost ? 0xFFFF_FFFF : maskVal
+                if (targetVal & effectiveMask) == (dst & effectiveMask) {
+                    let prefix = effectiveMask.nonzeroBitCount
+                    if prefix > bestPrefix {
+                        bestPrefix = prefix
+                        bestIndex = hdr.rtm_index
+                    }
+                }
+            }
+        }
+        guard let idx = bestIndex else { return nil }
+        var name = [CChar](repeating: 0, count: Int(IFNAMSIZ) + 1)
+        guard if_indextoname(UInt32(idx), &name) != nil else { return nil }
+        return String(cString: name)
+    }
+
+    /// Link type of the interface that can actually reach a peer host, if determinable.
+    public static func routeLinkType(forRemoteHost host: String) -> LinkType? {
+        guard let name = routeInterfaceName(forRemoteIPv4: host) else { return nil }
+        let kind = classify(interfaceName: name)
+        return (kind == .unknown || kind == .loopback) ? nil : kind
     }
 
     /// Best remaining non-loopback link when a preferred interface is gone (Ethernet before Wi-Fi).
