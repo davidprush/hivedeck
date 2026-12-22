@@ -310,10 +310,9 @@ public struct RolePlanner: Sendable {
             }
         }
 
+        // Visibly clear all transferred roles off the offline node
         next.nodes[fromIdx].resilience = ResilienceFlags()
-        if next.nodes[fromIdx].computeRole == .coordinator {
-            next.nodes[fromIdx].computeRole = .standby
-        }
+        next.nodes[fromIdx].computeRole = .standby
         next.revision += 1
         next.updatedAt = Date()
 
@@ -393,6 +392,12 @@ public struct RolePlanner: Sendable {
                 actions.append("Witness absorbed by \(next.nodes[witTarget].displayName)")
             }
 
+            // Clear offline node's compute role to standby when its roles were absorbed
+            if !actions.isEmpty {
+                next.nodes[idx].computeRole = .standby
+                next.nodes[idx].resilience = ResilienceFlags()
+            }
+
             // Update distribution mode cleanly for single surviving node
             let activeShards = next.nodes.filter {
                 $0.lifecycleState == .active && ($0.computeRole == .coordinator || $0.computeRole == .shardedWorker)
@@ -400,8 +405,11 @@ public struct RolePlanner: Sendable {
             next.distributionMode = activeShards >= 2 ? .pipeline : .singleNode
         }
 
-        next.revision += 1
-        next.updatedAt = Date()
+        // Only increment clusterEpoch when actual role assignments changed (never on transient offline flaps)
+        if !actions.isEmpty {
+            next.revision += 1
+            next.updatedAt = Date()
+        }
         let detail = actions.isEmpty
             ? "\(failedName) unreachable · marked OFFLINE (swarm continues serving)"
             : "\(failedName) offline · " + actions.joined(separator: " · ") + " · swarm serving"
@@ -416,6 +424,7 @@ public struct RolePlanner: Sendable {
         }
 
         var next = plan
+        let prevRole = next.nodes[idx].computeRole
         let hasOnlineCoordinator = next.onlineNodes.contains(where: { $0.computeRole == .coordinator && $0.lifecycleState == .active })
         if next.nodes[idx].computeRole == .coordinator && hasOnlineCoordinator {
             next.nodes[idx].computeRole = .shardedWorker
@@ -434,8 +443,11 @@ public struct RolePlanner: Sendable {
         if activeShards >= 2 {
             next.distributionMode = .pipeline
         }
-        next.revision += 1
-        next.updatedAt = Date()
+        // Only increment clusterEpoch if a compute role actually changed (never on routine reconnect!)
+        if next.nodes[idx].computeRole != prevRole {
+            next.revision += 1
+            next.updatedAt = Date()
+        }
         return (next, true)
     }
 }

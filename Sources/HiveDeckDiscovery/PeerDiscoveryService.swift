@@ -144,20 +144,34 @@ public struct KnownPeerEndpoint: Sendable, Equatable {
 }
 
 public enum TLSChannelBuilder {
-    public static func makePSKParameters(sharedSecret: String) -> NWParameters {
+    public static let pairingPSKIdentity = "hivedeck-v1"
+    public static let meshPSKIdentity = "hivedeck-mesh-v1"
+
+    public static func makePSKParameters(
+        sharedSecret: String,
+        identity: String = TLSChannelBuilder.pairingPSKIdentity,
+        additionalMeshSecret: String? = nil
+    ) -> NWParameters {
         let tlsOptions = NWProtocolTLS.Options()
-        let keyDigest = SHA256.hash(data: Data("hivedeck-tls-psk|\(sharedSecret)".utf8))
-        let keyData = Data(keyDigest)
-        let identityData = Data("hivedeck-v1".utf8)
 
-        let pskDispatch = keyData.withUnsafeBytes { ptr in
-            DispatchData(bytes: ptr)
-        }
-        let idDispatch = identityData.withUnsafeBytes { ptr in
-            DispatchData(bytes: ptr)
+        func addPSK(secret: String, id: String) {
+            let keyDigest = SHA256.hash(data: Data("hivedeck-tls-psk|\(secret)".utf8))
+            let keyData = Data(keyDigest)
+            let identityData = Data(id.utf8)
+            let pskDispatch = keyData.withUnsafeBytes { DispatchData(bytes: $0) }
+            let idDispatch = identityData.withUnsafeBytes { DispatchData(bytes: $0) }
+            sec_protocol_options_add_pre_shared_key(
+                tlsOptions.securityProtocolOptions,
+                pskDispatch as __DispatchData,
+                idDispatch as __DispatchData
+            )
         }
 
-        sec_protocol_options_add_pre_shared_key(tlsOptions.securityProtocolOptions, pskDispatch as __DispatchData, idDispatch as __DispatchData)
+        addPSK(secret: sharedSecret, id: identity)
+        if let mesh = additionalMeshSecret, !mesh.isEmpty {
+            addPSK(secret: mesh, id: meshPSKIdentity)
+        }
+
         sec_protocol_options_append_tls_ciphersuite(
             tlsOptions.securityProtocolOptions,
             tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!
@@ -171,6 +185,7 @@ public enum TLSChannelBuilder {
 
 public final class PeerDiscoveryService: @unchecked Sendable {
     public static let bonjourServiceType = "_hivedeck._tcp"
+    public static let defaultPeerPort: UInt16 = 47821
 
     public let identity: NodeIdentity
     public let localInfo: LocalHostInfo
@@ -180,6 +195,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var listener: NWListener?
     private var browser: NWBrowser?
     private var activePairingSession: PairingCodeSession?
+    private var clusterPSK: String = ""
     private var pinnedPeers: [String: String] = [:] // nodeID -> tlsFingerprint
     private var peerPublicKeys: [String: String] = [:] // nodeID -> publicKeyBase64
     private var peerEndpoints: [String: KnownPeerEndpoint] = [:] // nodeID -> endpoint
@@ -189,6 +205,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var onRosterReceived: (@Sendable (ClusterRosterSnapshot, Bool) -> Void)?
     private var onPeerTelemetryReceived: (@Sendable (String, NodeTelemetrySnapshot) -> Void)?
     private var onPeerReachabilityChanged: (@Sendable (String, Bool) -> Void)?
+    private var onPeerEndpointUpdated: (@Sendable (String, String, UInt16) -> Void)?
     private var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
     private var discoveredPeers: [DiscoveredPeer] = []
     public private(set) var listeningPort: UInt16 = 0
@@ -223,6 +240,19 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
     public func setOnPeerReachabilityChanged(_ handler: @escaping @Sendable (String, Bool) -> Void) {
         lock.withLock { self.onPeerReachabilityChanged = handler }
+    }
+
+    public func setOnPeerEndpointUpdated(_ handler: @escaping @Sendable (String, String, UInt16) -> Void) {
+        lock.withLock { self.onPeerEndpointUpdated = handler }
+    }
+
+    public func currentClusterPSK() -> String {
+        lock.withLock { clusterPSK }
+    }
+
+    public func setClusterPSK(_ psk: String) {
+        guard !psk.isEmpty else { return }
+        lock.withLock { clusterPSK = psk }
     }
 
     public func setOnDiscoveredPeersChanged(_ handler: @escaping @Sendable ([DiscoveredPeer]) -> Void) {
@@ -302,57 +332,80 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     public func startHosting(
         port: UInt16 = 0,
         fixedPairingCode: String? = nil,
-        advertiseBonjour: Bool = true
+        advertiseBonjour: Bool = true,
+        preferDefaultPort: Bool = false
     ) async throws -> (port: UInt16, session: PairingCodeSession) {
         let hadListener = lock.withLock { self.listener != nil }
         stopHosting()
         if hadListener { try? await Task.sleep(for: .milliseconds(60)) }
         let session = PairingCodeSession(hostFingerprint: identity.tlsFingerprint, fixedCode: fixedPairingCode)
-        lock.withLock { self.activePairingSession = session }
-
-        let params = TLSChannelBuilder.makePSKParameters(sharedSecret: session.code)
-        let nwListener: NWListener
-        if port > 0, let nwPort = NWEndpoint.Port(rawValue: port) {
-            nwListener = try NWListener(using: params, on: nwPort)
-        } else {
-            nwListener = try NWListener(using: params)
-        }
-
-        if advertiseBonjour {
-            nwListener.service = NWListener.Service(name: localInfo.displayName, type: Self.bonjourServiceType)
-        }
-
-        nwListener.newConnectionHandler = { [weak self] conn in
-            self?.handleIncomingConnection(conn)
-        }
-
-        let boundPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            final class Gate: @unchecked Sendable { var done = false }
-            let gate = Gate()
-
-            nwListener.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if !gate.done {
-                        gate.done = true
-                        let actualPort = nwListener.port?.rawValue ?? port
-                        continuation.resume(returning: actualPort)
-                    }
-                case .failed(let err):
-                    if !gate.done {
-                        gate.done = true
-                        continuation.resume(throwing: PairingError.connectionFailed(err.localizedDescription))
-                    }
-                case .cancelled:
-                    if !gate.done {
-                        gate.done = true
-                        continuation.resume(throwing: PairingError.connectionFailed("Listener cancelled"))
-                    }
-                default:
-                    break
-                }
+        let effectiveMeshPSK: String = lock.withLock {
+            self.activePairingSession = session
+            if self.clusterPSK.isEmpty {
+                self.clusterPSK = session.code
             }
-            nwListener.start(queue: queue)
+            return self.clusterPSK
+        }
+
+        let params = TLSChannelBuilder.makePSKParameters(
+            sharedSecret: session.code,
+            identity: TLSChannelBuilder.pairingPSKIdentity,
+            additionalMeshSecret: effectiveMeshPSK
+        )
+
+        func bind(requestedPort: UInt16) async throws -> (NWListener, UInt16) {
+            let nwListener: NWListener
+            if requestedPort > 0, let nwPort = NWEndpoint.Port(rawValue: requestedPort) {
+                nwListener = try NWListener(using: params, on: nwPort)
+            } else {
+                nwListener = try NWListener(using: params)
+            }
+            if advertiseBonjour {
+                nwListener.service = NWListener.Service(name: localInfo.displayName, type: Self.bonjourServiceType)
+            }
+            nwListener.newConnectionHandler = { [weak self] conn in
+                self?.handleIncomingConnection(conn)
+            }
+            let actualPort: UInt16 = try await withCheckedThrowingContinuation { continuation in
+                final class Gate: @unchecked Sendable { var done = false }
+                let gate = Gate()
+                nwListener.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        if !gate.done {
+                            gate.done = true
+                            continuation.resume(returning: nwListener.port?.rawValue ?? requestedPort)
+                        }
+                    case .failed(let err):
+                        if !gate.done {
+                            gate.done = true
+                            nwListener.cancel()
+                            continuation.resume(throwing: PairingError.connectionFailed(err.localizedDescription))
+                        }
+                    case .cancelled:
+                        if !gate.done {
+                            gate.done = true
+                            continuation.resume(throwing: PairingError.connectionFailed("Listener cancelled"))
+                        }
+                    default:
+                        break
+                    }
+                }
+                nwListener.start(queue: queue)
+            }
+            return (nwListener, actualPort)
+        }
+
+        let (nwListener, boundPort): (NWListener, UInt16)
+        if port == 0 && preferDefaultPort {
+            do {
+                (nwListener, boundPort) = try await bind(requestedPort: Self.defaultPeerPort)
+            } catch {
+                // Deterministic port 47821 already occupied (e.g. multi-process tests on one Mac): clean ephemeral fallback
+                (nwListener, boundPort) = try await bind(requestedPort: 0)
+            }
+        } else {
+            (nwListener, boundPort) = try await bind(requestedPort: port)
         }
 
         lock.withLock {
@@ -447,6 +500,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             joinerFingerprint: identity.tlsFingerprint
         )
 
+        let myMeshPSK = lock.withLock { self.clusterPSK }
         let verifyMsg = PeerWireMessage(
             kind: .pairVerify,
             nodeID: identity.nodeID,
@@ -459,7 +513,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             hostAddress: (trimmedHost.lowercased() == "localhost" || trimmedHost == "127.0.0.1" || trimmedHost == "::1") ? trimmedHost : nil,
             nonce: nonce,
             proof: proof,
-            signedStatus: mySignedStatus
+            signedStatus: mySignedStatus,
+            clusterPSK: myMeshPSK.isEmpty ? nil : myMeshPSK
         )
         try await sendMessage(verifyMsg, on: conn)
 
@@ -479,6 +534,16 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         }
 
         let effectivePSK = reply.clusterPSK ?? trimmedCode
+        let prevMeshPSK = lock.withLock { () -> String in
+            let old = self.clusterPSK
+            self.clusterPSK = effectivePSK
+            return old
+        }
+        if prevMeshPSK != effectivePSK, lock.withLock({ self.listener != nil }) {
+            let currentPort = lock.withLock { self.listeningPort }
+            let currentCode = currentPairingSession()?.code
+            _ = try? await startHosting(port: currentPort, fixedPairingCode: currentCode, advertiseBonjour: false)
+        }
         pinPeer(nodeID: reply.nodeID, fingerprint: reply.tlsFingerprint, publicKeyBase64: reply.publicKeyBase64)
         registerPeerEndpoint(KnownPeerEndpoint(
             nodeID: reply.nodeID,
@@ -574,6 +639,41 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         }
     }
 
+    private func isLoopbackAddress(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        return lower == "localhost" || lower == "127.0.0.1" || lower == "::1"
+    }
+
+    private func updateEndpointIfValid(nodeID: String, host: String, port: UInt16, psk: String, tlsFingerprint: String) {
+        guard nodeID != identity.nodeID, !host.isEmpty, port > 0 else { return }
+        let existing = lock.withLock { peerEndpoints[nodeID] }
+        let effectivePSK = psk.isEmpty ? (existing?.psk ?? lock.withLock { self.clusterPSK }) : psk
+        guard !effectivePSK.isEmpty else { return }
+
+        // Never overwrite a valid non-loopback peer IP with "localhost"
+        var resolvedHost = host
+        if let existing, !isLoopbackAddress(existing.host), isLoopbackAddress(host) {
+            resolvedHost = existing.host
+        }
+        if resolvedHost.lowercased() == "localhost", existing != nil {
+            return
+        }
+
+        let updated = KnownPeerEndpoint(
+            nodeID: nodeID,
+            host: resolvedHost,
+            port: port,
+            psk: effectivePSK,
+            tlsFingerprint: tlsFingerprint.isEmpty ? (existing?.tlsFingerprint ?? "") : tlsFingerprint
+        )
+        let changed = (existing == nil || existing!.host != updated.host || existing!.port != updated.port || existing!.psk != updated.psk)
+        registerPeerEndpoint(updated)
+        if changed {
+            let cb = lock.withLock { self.onPeerEndpointUpdated }
+            cb?(nodeID, updated.host, updated.port)
+        }
+    }
+
     private func syncWithSinglePeer(
         endpoint: KnownPeerEndpoint,
         signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>,
@@ -581,10 +681,14 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         listeningPort: UInt16
     ) async {
         guard let nwPort = NWEndpoint.Port(rawValue: endpoint.port) else { return }
-        let params = TLSChannelBuilder.makePSKParameters(sharedSecret: endpoint.psk)
+        let meshSecret = lock.withLock { self.clusterPSK.isEmpty ? endpoint.psk : self.clusterPSK }
+        let params = TLSChannelBuilder.makePSKParameters(
+            sharedSecret: endpoint.psk,
+            identity: TLSChannelBuilder.meshPSKIdentity
+        )
         let conn = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(endpoint.host), port: nwPort), using: params)
         do {
-            try await startConnection(conn, timeout: 2.5)
+            try await startConnection(conn, timeout: 4.5)
             defer { conn.cancel() }
 
             let msg = PeerWireMessage(
@@ -598,21 +702,30 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 listeningPort: listeningPort,
                 signedStatus: signedStatus,
                 signedRoster: signedRoster,
-                clusterPSK: endpoint.psk
+                clusterPSK: meshSecret
             )
             try await sendMessage(msg, on: conn)
-            let ack = try await receiveMessage(on: conn)
+            let ack = try await receiveMessage(on: conn, timeout: 4.5)
             guard ack.kind == .rosterAck else { return }
 
             let expectedFP = pinnedFingerprint(for: ack.nodeID) ?? endpoint.tlsFingerprint
             let reachCB = lock.withLock { self.onPeerReachabilityChanged }
             reachCB?(endpoint.nodeID, true)
+            if let ackPort = ack.listeningPort, ackPort > 0 {
+                updateEndpointIfValid(
+                    nodeID: endpoint.nodeID,
+                    host: endpoint.host,
+                    port: ackPort,
+                    psk: ack.clusterPSK ?? meshSecret,
+                    tlsFingerprint: expectedFP
+                )
+            }
             if let peerStatus = ack.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
                 let cb = lock.withLock { self.onPeerTelemetryReceived }
                 cb?(ack.nodeID, peerStatus.payload)
             }
             if let peerRoster = ack.signedRoster, peerRoster.verify(expectedFingerprint: expectedFP) {
-                importTransitivePins(from: peerRoster.payload, clusterPSK: endpoint.psk)
+                importTransitivePins(from: peerRoster.payload, clusterPSK: ack.clusterPSK ?? meshSecret)
                 let cb = lock.withLock { self.onRosterReceived }
                 cb?(peerRoster.payload, false)
             }
@@ -625,14 +738,14 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private func importTransitivePins(from roster: ClusterRosterSnapshot, clusterPSK: String) {
         for member in roster.members where member.nodeID != identity.nodeID {
             pinPeer(nodeID: member.nodeID, fingerprint: member.tlsFingerprint, publicKeyBase64: member.publicKeyBase64)
-            if !member.hostAddress.isEmpty, member.port > 0, !clusterPSK.isEmpty {
-                registerPeerEndpoint(KnownPeerEndpoint(
+            if !member.hostAddress.isEmpty, member.hostAddress.lowercased() != "localhost", member.port > 0, !clusterPSK.isEmpty {
+                updateEndpointIfValid(
                     nodeID: member.nodeID,
                     host: member.hostAddress,
                     port: member.port,
                     psk: clusterPSK,
                     tlsFingerprint: member.tlsFingerprint
-                ))
+                )
             }
         }
     }
@@ -661,10 +774,20 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
             case .rosterSync:
                 let expectedFP = pinnedFingerprint(for: first.nodeID)
-                let effectivePSK = first.clusterPSK ?? currentPairingSession()?.code ?? ""
+                let effectivePSK = lock.withLock { self.clusterPSK.isEmpty ? (first.clusterPSK ?? self.activePairingSession?.code ?? "") : self.clusterPSK }
 
                 if let peerStatus = first.signedStatus, peerStatus.verify(expectedFingerprint: expectedFP) {
                     pinPeer(nodeID: first.nodeID, fingerprint: peerStatus.tlsFingerprint, publicKeyBase64: peerStatus.signerPublicKeyBase64)
+                    let inboundHost = (first.hostAddress.flatMap { isLoopbackAddress($0) ? nil : $0 }) ?? remoteHostString(from: conn) ?? first.hostAddress ?? ""
+                    if let peerPort = first.listeningPort, peerPort > 0, !inboundHost.isEmpty {
+                        updateEndpointIfValid(
+                            nodeID: first.nodeID,
+                            host: inboundHost,
+                            port: peerPort,
+                            psk: effectivePSK,
+                            tlsFingerprint: peerStatus.tlsFingerprint
+                        )
+                    }
                     let reachCB = lock.withLock { self.onPeerReachabilityChanged }
                     reachCB?(first.nodeID, true)
                     let cb = lock.withLock { self.onPeerTelemetryReceived }
@@ -735,15 +858,24 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                 let joinerHost = verifyMsg.hostAddress ?? remoteHostString(from: conn) ?? "127.0.0.1"
                 let joinerPort = verifyMsg.listeningPort ?? 0
 
+                // If joiner brings a shared clusterPSK (e.g. coordinator pairing additional Macs), adopt it on our mesh listener
+                let effectiveMeshPSK: String = lock.withLock {
+                    if let incomingPSK = verifyMsg.clusterPSK, !incomingPSK.isEmpty, self.peerEndpoints.isEmpty {
+                        self.clusterPSK = incomingPSK
+                    } else if self.clusterPSK.isEmpty {
+                        self.clusterPSK = session.code
+                    }
+                    return self.clusterPSK
+                }
                 pinPeer(nodeID: verifyMsg.nodeID, fingerprint: verifyMsg.tlsFingerprint, publicKeyBase64: verifyMsg.publicKeyBase64)
                 if joinerPort > 0 {
-                    registerPeerEndpoint(KnownPeerEndpoint(
+                    updateEndpointIfValid(
                         nodeID: verifyMsg.nodeID,
                         host: joinerHost,
                         port: joinerPort,
-                        psk: session.code,
+                        psk: effectiveMeshPSK,
                         tlsFingerprint: verifyMsg.tlsFingerprint
-                    ))
+                    )
                 }
 
                 let pairedNode = SwarmNode(
@@ -783,10 +915,16 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     listeningPort: lock.withLock { self.listeningPort },
                     signedStatus: signed,
                     signedRoster: signedRoster,
-                    clusterPSK: session.code
+                    clusterPSK: effectiveMeshPSK
                 )
                 try? await sendMessage(accept, on: conn)
                 try? await Task.sleep(for: .milliseconds(40))
+
+                // Ensure our listener advertises the adopted mesh PSK if it changed
+                if effectiveMeshPSK != session.code {
+                    let currentPort = lock.withLock { self.listeningPort }
+                    _ = try? await startHosting(port: currentPort, fixedPairingCode: session.code, advertiseBonjour: false)
+                }
 
                 // Immediately gossip updated signed roster to all previously paired peers (transitive mesh!)
                 if let rosterToGossip = updatedRoster {

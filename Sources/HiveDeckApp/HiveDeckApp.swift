@@ -8,8 +8,15 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate {
     var desiredSize: NSSize = NSSize(width: 1440, height: 960)
     var snapshotPath: String?
     var vm: SwarmViewModel?
+    private var appNapToken: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if snapshotPath == nil {
+            appNapToken = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                reason: "HiveDeck swarm peer health & telemetry"
+            )
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 

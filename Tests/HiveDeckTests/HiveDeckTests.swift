@@ -669,4 +669,157 @@ struct HiveDeckTestSuite {
         #expect(peerNow.telemetry.memoryUsedGB >= 14.0)
         #expect(vmA.eventFeed.contains(where: { $0.message.contains("Auto-reconnected Peer-B-Live") }))
     }
+
+    // MARK: - 16. Pass 6: 3-Peer Paired-from-A Restart, Shifted-Port Refresh, 10s Stability Soak & Flat Epoch
+
+    @Test("Pass 6: Pairing B & C from A, killing/restarting B on a shifted port, 10s soak with 0 flaps & flat clusterEpoch, no remote subtitle leak, and Reassign Roles persistence")
+    @MainActor
+    func testThreePeerPairedFromARestartSoakFlatEpochAndReassign() async throws {
+        let baseDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hivedeck-pass6-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+
+        let storeA = FleetPersistenceStore(storeURL: baseDir.appendingPathComponent("nodeA/fleet.json"))
+        let storeB = FleetPersistenceStore(storeURL: baseDir.appendingPathComponent("nodeB/fleet.json"))
+        let storeC = FleetPersistenceStore(storeURL: baseDir.appendingPathComponent("nodeC/fleet.json"))
+
+        let vmA = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeA, autoStartNetworking: true)
+        var vmB: SwarmViewModel? = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeB, autoStartNetworking: true)
+        let vmC = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeC, autoStartNetworking: true)
+        defer {
+            vmA.stopTimers()
+            vmB?.stopTimers()
+            vmC.stopTimers()
+        }
+
+        // Wait for all 3 listeners to bind
+        for _ in 0..<50 {
+            if vmA.listeningPort > 0 && (vmB?.listeningPort ?? 0) > 0 && vmC.listeningPort > 0 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(vmA.listeningPort > 0)
+        #expect((vmB?.listeningPort ?? 0) > 0)
+        #expect(vmC.listeningPort > 0)
+
+        // (a) Pair B from A, then pair C from A (matching a star topology where one Mac pairs both others)
+        vmA.manualHost = "127.0.0.1"
+        vmA.manualPort = "\(vmB!.listeningPort)"
+        vmA.manualCode = vmB!.pairingCode
+        vmA.pairManually()
+
+        for _ in 0..<60 {
+            if vmA.plan.visibleNodes.count >= 2 && (vmB?.plan.visibleNodes.count ?? 0) >= 2 && !vmA.isPairingInFlight { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(vmA.plan.visibleNodes.count == 2)
+        #expect(vmB!.plan.visibleNodes.count == 2)
+
+        vmA.manualHost = "127.0.0.1"
+        vmA.manualPort = "\(vmC.listeningPort)"
+        vmA.manualCode = vmC.pairingCode
+        vmA.pairManually()
+
+        for _ in 0..<80 {
+            if vmA.plan.visibleNodes.count == 3 && vmB!.plan.visibleNodes.count == 3 && vmC.plan.visibleNodes.count == 3 && !vmA.isPairingInFlight {
+                break
+            }
+            if vmA.plan.visibleNodes.count == 3 {
+                vmA.broadcastRosterUpdate()
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        #expect(vmA.plan.visibleNodes.count == 3)
+        #expect(vmB!.plan.visibleNodes.count == 3)
+        #expect(vmC.plan.visibleNodes.count == 3)
+
+        // Verify zero remote subtitle leak ("this Mac" must ONLY appear on local node)
+        for vm in [vmA, vmB!, vmC] {
+            for node in vm.plan.visibleNodes where !node.isLocal {
+                #expect(!node.footnote.lowercased().contains("this mac"))
+            }
+        }
+
+        // (b) Kill B and restart B from its persisted FleetPersistenceStore (shifted port!)
+        let bID = vmB!.identity.nodeID
+        let oldPortB = vmB!.listeningPort
+        vmB!.stopTimers()
+        vmB = nil
+        try await Task.sleep(for: .milliseconds(150))
+
+        let vmBRestarted = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeB, autoStartNetworking: true)
+        vmB = vmBRestarted
+        for _ in 0..<50 {
+            if vmBRestarted.listeningPort > 0 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let newPortB = vmBRestarted.listeningPort
+        #expect(newPortB > 0)
+
+        // Trigger B's outbound reconnect probe to A so A immediately learns B's restarted port and gossips
+        for _ in 0..<50 {
+            vmBRestarted.broadcastRosterUpdate()
+            if let bOnA = vmA.plan.nodes.first(where: { $0.id == bID }),
+               bOnA.port == newPortB,
+               !bOnA.isOffline,
+               vmBRestarted.plan.onlineNodes.count == 3 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+
+        // Confirm endpoint refresh worked even when port shifted (or deterministic port rebound)
+        let bOnA = vmA.plan.nodes.first(where: { $0.id == bID })
+        #expect(bOnA != nil)
+        #expect(bOnA?.port == newPortB)
+        #expect(bOnA?.isOffline == false)
+        _ = oldPortB
+
+        // Let initial convergence settle, then capture epoch before 10-second soak
+        try await Task.sleep(for: .milliseconds(400))
+        let epochA0 = vmA.plan.revision
+        let epochB0 = vmBRestarted.plan.revision
+        let epochC0 = vmC.plan.revision
+
+        var sawOfflineFlap = false
+        for _ in 0..<10 {
+            try await Task.sleep(for: .seconds(1))
+            if vmA.plan.offlineNodes.count > 0 || vmBRestarted.plan.offlineNodes.count > 0 || vmC.plan.offlineNodes.count > 0 {
+                sawOfflineFlap = true
+            }
+        }
+
+        // Assert ZERO flapping and 100% flat clusterEpoch across all 3 peers over 10s soak
+        #expect(sawOfflineFlap == false)
+        #expect(vmA.plan.revision == epochA0)
+        #expect(vmBRestarted.plan.revision == epochB0)
+        #expect(vmC.plan.revision == epochC0)
+        #expect(vmA.plan.visibleNodes.count == 3)
+        #expect(vmBRestarted.plan.visibleNodes.count == 3)
+        #expect(vmC.plan.visibleNodes.count == 3)
+
+        // (c) Mark C offline with a role, invoke Reassign Roles -> roles visibly cleared on C and persisted cleanly
+        let cID = vmC.identity.nodeID
+        vmC.stopTimers()
+        if let cIdx = vmA.plan.nodes.firstIndex(where: { $0.id == cID }) {
+            vmA.plan.nodes[cIdx].lifecycleState = .offline
+            vmA.plan.nodes[cIdx].computeRole = .draftSpeculator
+            vmA.plan.nodes[cIdx].resilience = ResilienceFlags(owner: false, doctor: true, witness: true)
+        }
+        let epochBeforeReassign = vmA.plan.revision
+        vmA.requestReassignRoles(fromNodeID: cID, toNodeID: vmA.identity.nodeID)
+
+        let cAfter = vmA.plan.nodes.first(where: { $0.id == cID })!
+        let aAfter = vmA.plan.nodes.first(where: { $0.id == vmA.identity.nodeID })!
+        #expect(cAfter.computeRole == .standby)
+        #expect(cAfter.resilience == ResilienceFlags(owner: false, doctor: false, witness: false))
+        #expect(aAfter.resilience.doctor == true)
+        #expect(aAfter.resilience.witness == true)
+        #expect(vmA.plan.revision == epochBeforeReassign + 1)
+
+        // Reload storeA in a fresh VM and confirm cleared roles on C persisted atomically
+        let vmAReloaded = SwarmViewModel(useFixtureSwarm: false, persistenceStore: storeA, autoStartNetworking: false)
+        let cReloaded = vmAReloaded.plan.nodes.first(where: { $0.id == cID })!
+        #expect(cReloaded.computeRole == .standby)
+        #expect(cReloaded.resilience == ResilienceFlags(owner: false, doctor: false, witness: false))
+    }
 }

@@ -162,6 +162,17 @@ public struct FleetNodeCardView: View {
         }
     }
 
+    /// Strictly compute local vs remote subtitle so a remote peer never displays "this Mac · runs HiveDeck".
+    private var displayFootnote: String {
+        if node.isLocal {
+            return "this Mac · runs HiveDeck"
+        }
+        if node.footnote.isEmpty || node.footnote.lowercased().contains("this mac") {
+            return "paired · TLS pinned"
+        }
+        return node.footnote
+    }
+
     private var statusTint: Color {
         switch node.statusBadgeLabel {
         case "SERVING": return palette.green
@@ -226,8 +237,8 @@ public struct FleetNodeCardView: View {
                         .lineLimit(1)
                 } else {
                     LinkBadgeView(linkType: node.linkType, palette: palette, compact: compact)
-                    if compact && !node.footnote.isEmpty {
-                        Text("· " + node.footnote)
+                    if compact && !displayFootnote.isEmpty {
+                        Text("· " + displayFootnote)
                             .font(.system(size: 8.5, design: .monospaced))
                             .foregroundStyle(palette.textMuted)
                             .lineLimit(1)
@@ -355,8 +366,8 @@ public struct FleetNodeCardView: View {
                     .foregroundStyle(node.isOffline ? palette.textMuted : (node.telemetry.thermal == .nominal ? palette.green : palette.amber))
             }
 
-            if !compact && !node.footnote.isEmpty {
-                Text(node.footnote)
+            if !compact && !displayFootnote.isEmpty {
+                Text(displayFootnote)
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(palette.textMuted)
                     .lineLimit(1)

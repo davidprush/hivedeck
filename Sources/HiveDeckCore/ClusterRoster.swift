@@ -98,7 +98,9 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
             isLocal: isLocal,
             lastSeen: lastSeen,
             telemetry: telemetry,
-            footnote: isLocal ? "this Mac · runs HiveDeck" : (footnote.isEmpty ? "paired · TLS pinned" : footnote)
+            footnote: isLocal
+                ? "this Mac · runs HiveDeck"
+                : ((footnote.isEmpty || footnote.lowercased().contains("this mac")) ? "paired · TLS pinned" : footnote)
         )
     }
 }
@@ -133,6 +135,16 @@ public struct ClusterRosterSnapshot: Codable, Equatable, Sendable {
 }
 
 public extension SwarmPlan {
+    func hasIdenticalMembershipAndRoles(as other: SwarmPlan) -> Bool {
+        let lhs = visibleNodes.map { ($0.id, $0.computeRole, $0.resilience) }.sorted { $0.0 < $1.0 }
+        let rhs = other.visibleNodes.map { ($0.id, $0.computeRole, $0.resilience) }.sorted { $0.0 < $1.0 }
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if a.0 != b.0 || a.1 != b.1 || a.2 != b.2 { return false }
+        }
+        return true
+    }
+
     func toClusterRoster(clusterID: String, publicKeys: [String: String] = [:]) -> ClusterRosterSnapshot {
         ClusterRosterSnapshot(
             clusterID: clusterID,
@@ -181,10 +193,20 @@ public extension SwarmPlan {
                 mergedNodes.append(node)
             }
 
+            // Preserve any existing non-removed local peers not explicitly mentioned in the incoming roster
+            let incomingIDs = Set(roster.members.map(\.nodeID))
+            for prev in nodes where prev.lifecycleState != .removed && !incomingIDs.contains(prev.id) {
+                var copy = prev
+                if copy.computeRole == .coordinator && mergedNodes.contains(where: { $0.lifecycleState == .active && $0.computeRole == .coordinator }) {
+                    copy.computeRole = .shardedWorker
+                    copy.resilience.owner = false
+                }
+                mergedNodes.append(copy)
+            }
+
             // Ensure local node is always present
             if !mergedNodes.contains(where: { $0.id == localNodeID }), let localPrev = existingByID[localNodeID] {
                 var localCopy = localPrev
-                // Never create a duplicate Coordinator when adopting an existing swarm
                 if mergedNodes.contains(where: { $0.lifecycleState == .active && $0.computeRole == .coordinator }) {
                     localCopy.computeRole = .shardedWorker
                     localCopy.resilience.owner = false
@@ -210,8 +232,13 @@ public extension SwarmPlan {
                         if member.lastSeen > updatedNodes[idx].lastSeen {
                             updatedNodes[idx].lastSeen = member.lastSeen
                         }
-                        if updatedNodes[idx].port == 0 && member.port > 0 {
+                        if member.port > 0 && updatedNodes[idx].port != member.port {
                             updatedNodes[idx].port = member.port
+                        }
+                        let lowerHost = member.hostAddress.lowercased()
+                        let isValidRemoteHost = !member.hostAddress.isEmpty && lowerHost != "localhost"
+                        if isValidRemoteHost && (updatedNodes[idx].hostAddress.isEmpty || updatedNodes[idx].hostAddress.lowercased() == "localhost") {
+                            updatedNodes[idx].hostAddress = member.hostAddress
                         }
                     }
                 } else {

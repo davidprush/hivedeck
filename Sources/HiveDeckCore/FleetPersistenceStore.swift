@@ -124,6 +124,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
 public struct PersistedFleetRecord: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var clusterID: String
+    public var clusterPSK: String?
     public var revision: Int
     public var modelID: String
     public var estimatedModelGB: Double
@@ -136,6 +137,7 @@ public struct PersistedFleetRecord: Codable, Equatable, Sendable {
     public init(
         schemaVersion: Int = 1,
         clusterID: String,
+        clusterPSK: String? = nil,
         revision: Int,
         modelID: String,
         estimatedModelGB: Double,
@@ -147,6 +149,7 @@ public struct PersistedFleetRecord: Codable, Equatable, Sendable {
     ) {
         self.schemaVersion = schemaVersion
         self.clusterID = clusterID
+        self.clusterPSK = clusterPSK
         self.revision = revision
         self.modelID = modelID
         self.estimatedModelGB = estimatedModelGB

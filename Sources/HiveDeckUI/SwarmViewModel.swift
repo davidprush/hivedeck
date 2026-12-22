@@ -103,9 +103,12 @@ public final class SwarmViewModel {
 
     private var telemetryTimer: Timer?
     private var heartbeatCounter: Int = 0
+    private var probeTickCounter: Int = 0
     private var clusterID: String = UUID().uuidString
     private var isMeshSyncInFlight: Bool = false
     private var missedProbeCounts: [String: Int] = [:]
+    private var lastAuthenticatedContact: [String: Date] = [:]
+    private var appNapActivity: NSObjectProtocol?
     private let rosterBox = LatestRosterBox()
     private let fixtureMode: Bool
     private let autoStartNetworking: Bool
@@ -215,6 +218,9 @@ public final class SwarmViewModel {
 
             if let saved = persistenceStore.load() {
                 self.clusterID = saved.clusterID
+                if let savedPSK = saved.clusterPSK, !savedPSK.isEmpty {
+                    discovery.setClusterPSK(savedPSK)
+                }
                 loadedModelID = saved.modelID.isEmpty ? loadedModelID : saved.modelID
                 loadedModelGB = saved.estimatedModelGB > 0 ? saved.estimatedModelGB : loadedModelGB
                 loadedRevision = max(1, saved.revision)
@@ -269,6 +275,12 @@ public final class SwarmViewModel {
         }
 
         if autoStartNetworking {
+            if !fixtureMode {
+                appNapActivity = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                    reason: "HiveDeck swarm peer health & telemetry"
+                )
+            }
             wireDiscovery()
             startTimers()
         }
@@ -301,7 +313,44 @@ public final class SwarmViewModel {
         }
         discovery.setOnDiscoveredPeersChanged { [weak self] peers in
             Task { @MainActor in
-                self?.discoveredPeers = peers
+                guard let self else { return }
+                self.discoveredPeers = peers
+                // If Bonjour discovers a known offline peer by displayName, refresh its host if needed and probe
+                var shouldProbe = false
+                for discovered in peers {
+                    if let idx = self.plan.nodes.firstIndex(where: { !$0.isLocal && $0.displayName == discovered.displayName && $0.lifecycleState == .offline }) {
+                        let peerID = self.plan.nodes[idx].id
+                        let currentPort = self.plan.nodes[idx].port > 0 ? self.plan.nodes[idx].port : PeerDiscoveryService.defaultPeerPort
+                        if !discovered.host.isEmpty && (self.plan.nodes[idx].hostAddress.isEmpty || self.plan.nodes[idx].hostAddress == "localhost") {
+                            self.plan.nodes[idx].hostAddress = discovered.host
+                            self.discovery.restorePersistedPeer(
+                                nodeID: peerID,
+                                host: discovered.host,
+                                port: currentPort,
+                                psk: self.discovery.endpoint(for: peerID)?.psk ?? self.discovery.currentClusterPSK(),
+                                tlsFingerprint: self.plan.nodes[idx].tlsFingerprint,
+                                publicKeyBase64: self.discovery.allPublicKeys()[peerID] ?? ""
+                            )
+                        }
+                        shouldProbe = true
+                    }
+                }
+                if shouldProbe && !self.fixtureMode && !self.isMeshSyncInFlight {
+                    self.broadcastRosterUpdate()
+                }
+            }
+        }
+        discovery.setOnPeerEndpointUpdated { [weak self] peerID, host, port in
+            Task { @MainActor in
+                guard let self else { return }
+                if let idx = self.plan.nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }) {
+                    let changed = self.plan.nodes[idx].hostAddress != host || self.plan.nodes[idx].port != port
+                    if changed {
+                        self.plan.nodes[idx].hostAddress = host
+                        self.plan.nodes[idx].port = port
+                        self.persistFleet()
+                    }
+                }
             }
         }
         discovery.setOnPeerPaired { [weak self] newNode in
@@ -334,11 +383,15 @@ public final class SwarmViewModel {
         discovery.setOnRosterReceived { [weak self] incomingRoster, forceAdopt in
             Task { @MainActor in
                 guard let self else { return }
-                let prevCount = self.plan.visibleNodes.count
-                let prevEpoch = self.plan.revision
-                self.clusterID = incomingRoster.clusterID
-                self.plan = self.plan.merging(roster: incomingRoster, localNodeID: self.identity.nodeID, forceAdopt: forceAdopt)
-                if self.plan.visibleNodes.count != prevCount || self.plan.revision > prevEpoch {
+                let prevPlan = self.plan
+                let prevCount = prevPlan.visibleNodes.count
+                if forceAdopt || incomingRoster.epoch > prevPlan.revision {
+                    self.clusterID = incomingRoster.clusterID
+                }
+                let merged = prevPlan.merging(roster: incomingRoster, localNodeID: self.identity.nodeID, forceAdopt: forceAdopt)
+                let membershipOrRolesChanged = !merged.hasIdenticalMembershipAndRoles(as: prevPlan) || merged.visibleNodes.count != prevCount
+                self.plan = merged
+                if membershipOrRolesChanged {
                     self.appendFeed(
                         kind: .link,
                         roleTag: "OWNER",
@@ -368,7 +421,7 @@ public final class SwarmViewModel {
 
         Task {
             do {
-                let (port, session) = try await discovery.startHosting(port: 0, advertiseBonjour: true)
+                let (port, session) = try await discovery.startHosting(port: 0, advertiseBonjour: true, preferDefaultPort: !fixtureMode)
                 self.listeningPort = port
                 if let localIdx = self.plan.nodes.firstIndex(where: { $0.isLocal }) {
                     self.plan.nodes[localIdx].port = port
@@ -414,6 +467,10 @@ public final class SwarmViewModel {
     public func stopTimers() {
         telemetryTimer?.invalidate()
         telemetryTimer = nil
+        if let token = appNapActivity {
+            ProcessInfo.processInfo.endActivity(token)
+            appNapActivity = nil
+        }
         discovery.stopHosting()
         discovery.stopBrowsing()
     }
@@ -446,8 +503,9 @@ public final class SwarmViewModel {
             }
         }
 
-        // 1 Hz bidirectional telemetry & roster heartbeat with paired peers
-        if !fixtureMode && !discovery.allKnownEndpoints().isEmpty && !isMeshSyncInFlight {
+        // 3s heartbeat probe interval with 4.5s socket timeout + 3-miss hysteresis (~12–15s) to prevent flapping
+        probeTickCounter += 1
+        if !fixtureMode && probeTickCounter % 3 == 0 && !discovery.allKnownEndpoints().isEmpty && !isMeshSyncInFlight {
             isMeshSyncInFlight = true
             let roster = currentRosterSnapshot()
             Task {
@@ -506,22 +564,40 @@ public final class SwarmViewModel {
             defer { self.isPairingInFlight = false }
             do {
                 let result = try await discovery.pairWithHost(host: host, port: port, code: code)
-                if let verifiedRoster = result.verifiedRoster {
+                let localAlreadyMultiNode = self.plan.visibleNodes.count >= 2
+                let incomingIsLargerCluster = (result.verifiedRoster?.payload.members.count ?? 0) > self.plan.visibleNodes.count
+
+                if let verifiedRoster = result.verifiedRoster, !localAlreadyMultiNode || incomingIsLargerCluster {
                     self.clusterID = verifiedRoster.payload.clusterID
                     self.plan = self.plan.merging(roster: verifiedRoster.payload, localNodeID: self.identity.nodeID, forceAdopt: true)
-                } else {
-                    if !plan.nodes.contains(where: { $0.id == result.node.id }) {
-                        plan.nodes.append(result.node)
+                    // Ensure newly paired peer's direct reachable host:port is preserved
+                    if let idx = self.plan.nodes.firstIndex(where: { $0.id == result.node.id }) {
+                        self.plan.nodes[idx].hostAddress = host
+                        self.plan.nodes[idx].port = port
                     }
-                    // Adopt host as Coordinator/Owner, demote self from duplicate Coordinator
-                    if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }) {
-                        plan.nodes[localIdx].computeRole = .shardedWorker
-                        plan.nodes[localIdx].resilience.owner = false
+                } else {
+                    // Existing multi-node coordinator pairing an additional Mac (e.g. one coordinator pairing another Mac):
+                    // keep our existing cluster & peers intact, add the new Mac, bump epoch, and gossip to all peers!
+                    var added = result.node
+                    added.hostAddress = host
+                    added.port = port
+                    added.computeRole = .shardedWorker
+                    added.resilience.owner = false
+                    if let idx = plan.nodes.firstIndex(where: { $0.id == added.id }) {
+                        plan.nodes[idx].hostAddress = host
+                        plan.nodes[idx].port = port
+                        plan.nodes[idx].telemetry = added.telemetry
+                        plan.nodes[idx].lifecycleState = .active
+                        plan.nodes[idx].lastSeen = Date()
+                    } else {
+                        plan.nodes.append(added)
                     }
                     plan.distributionMode = .pipeline
                     plan.revision += 1
+                    plan.updatedAt = Date()
                 }
                 persistFleet()
+                broadcastRosterUpdate()
                 pairingSuccessMessage = "Paired \(result.node.displayName) with TLS pin \(result.node.tlsFingerprint.prefix(12))…"
                 appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(result.node.linkType.rawValue)")
             } catch {
@@ -567,13 +643,14 @@ public final class SwarmViewModel {
         }
     }
 
-    public func handlePeerReachability(peerID: String, reachable: Bool, offlineThreshold: Int = 2) {
+    public func handlePeerReachability(peerID: String, reachable: Bool, offlineThreshold: Int = 3) {
         guard let idx = plan.nodes.firstIndex(where: { $0.id == peerID }),
               !plan.nodes[idx].isLocal,
               plan.nodes[idx].lifecycleState != .removed else {
             return
         }
         if reachable {
+            lastAuthenticatedContact[peerID] = Date()
             missedProbeCounts[peerID] = 0
             if plan.nodes[idx].lifecycleState == .offline {
                 let name = plan.nodes[idx].displayName
@@ -591,6 +668,10 @@ public final class SwarmViewModel {
                 }
             }
         } else {
+            // If an authenticated inbound/outbound message succeeded within the last 5s, ignore concurrent probe race
+            if let lastOK = lastAuthenticatedContact[peerID], Date().timeIntervalSince(lastOK) < 5.0 {
+                return
+            }
             let misses = (missedProbeCounts[peerID] ?? 0) + 1
             missedProbeCounts[peerID] = misses
             if misses >= offlineThreshold && plan.nodes[idx].lifecycleState != .offline {
@@ -609,7 +690,8 @@ public final class SwarmViewModel {
     public func persistFleet() {
         guard !fixtureMode else { return }
         let pubKeys = discovery.allPublicKeys()
-        let fallbackPSK = discovery.currentPairingSession()?.code ?? ""
+        let meshPSK = discovery.currentClusterPSK()
+        let fallbackPSK = meshPSK.isEmpty ? (discovery.currentPairingSession()?.code ?? "") : meshPSK
         let localNode = plan.nodes.first(where: { $0.isLocal })
         let remotePeers: [PersistedPeerRecord] = plan.visibleNodes
             .filter { !$0.isLocal }
@@ -623,6 +705,7 @@ public final class SwarmViewModel {
             }
         let record = PersistedFleetRecord(
             clusterID: clusterID,
+            clusterPSK: fallbackPSK.isEmpty ? nil : fallbackPSK,
             revision: plan.revision,
             modelID: plan.modelID,
             estimatedModelGB: plan.estimatedModelGB,
