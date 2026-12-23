@@ -2,30 +2,44 @@
 
 **HiveDeck** is a native macOS desktop app for Apple Silicon that links several Macs into a small MLX compute swarm. It is written in Swift and SwiftUI, runs MLX inference through Apple's native `mlx-swift`, and ships as a standalone `HiveDeck.dmg`. It needs no Python, no virtual environment, no administrator password, and no `sudo`. Everything runs in userland.
 
+![HiveDeck FLEET tab in the Slate theme: swarm cards for three fixture Macs with link types, compute and resilience roles, live GPU telemetry, the swarm topology and the self-heal event feed](docs/screenshots/fleet-slate.png)
+
 HiveDeck is **system-agnostic**. It contains no hardcoded hostnames, IP addresses, usernames, or fleet data. Any user can install it on any number of Apple Silicon Macs, pair them from inside the app, and assign roles.
 
 The interface follows the Ops Centre *Slate / HUDdy* visual style. It uses a single-viewport layout with seven tabs: `FLEET`, `CHAT`, `ROLES`, `TELEMETRY`, `MODELS`, `RESILIENCE`, and `SETTINGS`.
 
-Current version: 1.0.0, build 2.
+Current version: 1.0.0, build 2 (prerelease).
+
+## Highlights
+
+- **Native MLX swarm.** Swift and SwiftUI with Apple's `mlx-swift`; no Python, no virtual environment and no administrator password.
+- **Pairing inside the app.** A 6-digit TLS-pinned code, over Bonjour discovery or a manual host/IP fallback.
+- **Any local link.** Thunderbolt, Ethernet and Wi-Fi are detected and labeled for each peer, with fallback between them.
+- **Two-layer roles with self-healing.** MLX compute roles plus an Owner, Doctor and Witness resilience ring.
+- **Offline Macs stay visible.** An unavailable Mac stays as an `OFFLINE` card with auto-reconnect, and its roles can be reassigned.
 
 ## Contents
 
+- [Highlights](#highlights)
 - [Features](#features)
-- [Requirements](#requirements)
-- [Install from the DMG](#install-from-the-dmg)
+- [Tab-by-tab guide](#tab-by-tab-guide)
 - [First run](#first-run)
-- [The tabs](#the-tabs)
 - [Pairing Macs (6-digit TLS-pinned code)](#pairing-macs-6-digit-tls-pinned-code)
 - [Roles](#roles)
 - [Persistence, offline cards, and Reset Local Fleet](#persistence-offline-cards-and-reset-local-fleet)
 - [Thunderbolt, Ethernet, and Wi-Fi](#thunderbolt-ethernet-and-wi-fi)
 - [Command-line helpers and launch options](#command-line-helpers-and-launch-options)
 - [Where data lives](#where-data-lives)
+- [Architecture](#architecture)
+- [Requirements](#requirements)
+- [Install from the DMG](#install-from-the-dmg)
 - [Build from source](#build-from-source)
+- [Testing](#testing)
+- [Troubleshooting](#troubleshooting)
 - [Repository layout](#repository-layout)
-- [Modules](#modules)
 - [Scripts](#scripts)
 - [Privacy and security notes](#privacy-and-security-notes)
+- [Changelog](#changelog)
 - [License](#license)
 - [Third-party software and assets](#third-party-software-and-assets)
 - [Credits and background](#credits-and-background)
@@ -54,59 +68,9 @@ Peers exchange pairing messages, signed status and telemetry, and the signed clu
 
 ---
 
-## Requirements
+## Tab-by-tab guide
 
-| Item | Requirement |
-| --- | --- |
-| Hardware | Apple Silicon Mac (M1 or newer) |
-| Operating system | macOS 15.0 or later (deployment target in `Package.swift`, and `LSMinimumSystemVersion` 15.0 in the `Info.plist` written by `scripts/build_dmg.sh`) |
-| Network | Macs on the same Thunderbolt bridge, Ethernet LAN, or Wi-Fi network; TCP port **47821** by default; Bonjour/local network access |
-| Privileges | Standard user account. No administrator password is needed to install or run. |
-| To build from source | Xcode with Swift 6.2 or later toolchain (`swift-tools-version: 6.2`), plus the macOS command-line tools (`actool`, `hdiutil`, `codesign`) |
-
-Models are not bundled. The default catalog references MLX-quantized models from the `mlx-community` organization on Hugging Face:
-
-| Model | Catalog name |
-| --- | --- |
-| `mlx-community/Qwen2.5-0.5B-Instruct-4bit` | Qwen2.5 0.5B · 4-bit |
-| `mlx-community/Qwen2.5-3B-Instruct-4bit` | Qwen2.5 3B · 4-bit |
-| `mlx-community/Qwen3-30B-A3B-4bit` | Qwen3 30B-A3B · 4-bit |
-
-They are downloaded on first use, so the first model load needs internet access. Each model's own license applies.
-
----
-
-## Install from the DMG
-
-1. Open `HiveDeck.dmg`.
-2. Drag **HiveDeck.app** onto the **Applications** shortcut in the disk image.
-3. Eject the disk image and launch **HiveDeck** from `/Applications`. For an install without administrator rights, drag **HiveDeck.app** into your own `~/Applications` folder instead.
-
-The app is ad-hoc signed (`codesign --sign -`) and is not notarized. If a DMG downloaded from the internet is quarantined and macOS blocks the first launch, remove the quarantine flag in userland:
-
-```zsh
-xattr -dr com.apple.quarantine "/Applications/HiveDeck.app"
-```
-
-macOS may ask whether HiveDeck may accept incoming network connections, and may ask for local network access so it can find peers over Bonjour. Both are needed for other Macs to pair with this one.
-
-Repeat on every Mac that will join the swarm. Each install starts as a solo, one-Mac swarm.
-
----
-
-## First run
-
-HiveDeck has no setup wizard. A new install opens on the `FLEET` tab as a solo swarm that contains only this Mac, and it starts listening for peers.
-
-1. Open **HiveDeck** on each Mac.
-2. Pair the Macs with the 6-digit code, as described below.
-3. Assign compute and resilience roles on the `ROLES` tab.
-
-The node identity is created on the first launch and kept for later launches, so paired Macs keep recognizing this Mac.
-
----
-
-## The tabs
+The screenshots below were taken from HiveDeck 1.0.0 build 2 in the Slate theme, using the app's built-in fixture swarm (made-up Macs named Node-A to Node-D).
 
 | Tab | What it holds |
 | --- | --- |
@@ -121,6 +85,49 @@ The node identity is created on the first launch and kept for later launches, so
 The top bar shows the swarm size, the model, the links, and the average GPU load, plus **Chat Drawer** and **+ Pair Mac**. The theme is **Slate** by default and can be switched to **HUDdy** in Settings. The default window is 1440 × 960, and the smallest supported size is 780 × 560.
 
 On a fleet card, each peer's link is labeled `THUNDERBOLT`, `ETHERNET`, `WI-FI`, `LOCAL`, or `UNKNOWN`. `LOCAL` means a loopback connection on this Mac. A linked Mac that cannot be reached shows `OFFLINE`.
+
+### Fleet
+
+`FLEET` shows one card per Mac with its link type, compute role, resilience roles, memory, GPU and decode speed, the live GPU HUDs, the topology with the self-heal ring, and the event feed. A Mac that drops off stays as a greyed-out `OFFLINE` card. The **Chat Drawer** opens the shared chat beside the fleet.
+
+| Fleet | Fleet with an offline Mac |
+| --- | --- |
+| ![FLEET: three fixture Macs with roles, telemetry and topology](docs/screenshots/fleet-slate.png) | ![FLEET: Node-C offline with auto-reconnect](docs/screenshots/fleet-offline-slate.png) |
+| ![FLEET: four fixture Macs with the Chat Drawer open](docs/screenshots/fleet-chat-drawer-slate.png) | |
+
+### Chat and Roles
+
+`CHAT` is the shared MLX chat, also available as the drawer and as a pop-out window. `ROLES` assigns the compute role and the resilience roles on each card, with preview, confirm, cancel and undo.
+
+| Chat | Roles |
+| --- | --- |
+| ![CHAT: shared MLX chat with a reply and its throughput](docs/screenshots/chat-slate.png) | ![ROLES: two-layer role assignment on each swarm card](docs/screenshots/roles-slate.png) |
+
+### Telemetry and Models
+
+`TELEMETRY` shows the live GPU, memory and thermal HUDs for each Mac. `MODELS` picks the MLX model, runs a verified prompt and runs the Parity Gate.
+
+| Telemetry | Models |
+| --- | --- |
+| ![TELEMETRY: live GPU, memory and thermal HUDs](docs/screenshots/telemetry-slate.png) | ![MODELS: MLX model picker, verified prompt and Parity Gate](docs/screenshots/models-slate.png) |
+
+### Resilience and Settings
+
+`RESILIENCE` runs the Doctor health audit and simulates a worker drop to exercise the Self-Heal Gate, and shows the event feed. `SETTINGS` shows this Mac's pairing code, fingerprint and port, the Bonjour peers, the manual host/IP fallback, the theme and Reset Local Fleet. Settings is described here without a screenshot.
+
+| Resilience |
+| --- |
+| ![RESILIENCE: Doctor health audit, simulated worker drop and event feed](docs/screenshots/resilience-slate.png) |
+
+## First run
+
+HiveDeck has no setup wizard. A new install opens on the `FLEET` tab as a solo swarm that contains only this Mac, and it starts listening for peers.
+
+1. Open **HiveDeck** on each Mac.
+2. Pair the Macs with the 6-digit code, as described below.
+3. Assign compute and resilience roles on the `ROLES` tab.
+
+The node identity is created on the first launch and kept for later launches, so paired Macs keep recognizing this Mac.
 
 ---
 
@@ -205,10 +212,73 @@ HiveDeck installs no login item and no LaunchDaemon.
 
 ---
 
+## Architecture
+
+HiveDeck is a native Swift package with SwiftUI views. Each module is its own Swift target, and lower modules do not depend on the window. `HiveDeckMLX` links MLX directly into the app, and the Metal shader library is bundled inside `HiveDeck.app`. Peers talk over TLS with pre-shared keys, and status, telemetry and roster messages are signed with each Mac's Ed25519 identity.
+
+### Modules
+
+Each module is its own Swift target. Lower modules do not depend on the window.
+
+| Module | Job | Depends on |
+| --- | --- | --- |
+| HiveDeckCore | Models, compute and resilience roles, role planning, Ed25519 signing and identity fingerprints, pairing-code sessions, cluster roster, fleet persistence, local host detection | none |
+| HiveDeckDiscovery | Bonjour `_hivedeck._tcp` discovery and advertising, TLS pre-shared-key channels, 6-digit pairing, signed roster gossip, link probing, kernel route lookup, interface classification, link fallback, per-peer path evidence | HiveDeckCore |
+| HiveDeckTelemetry | Pure-userland Metal, IOKit, and Mach telemetry, signed telemetry samples | HiveDeckCore |
+| HiveDeckMLX | MLX runtime engine, model catalog and loading, prefix/KV cache tracking, adaptive speculative decoding, Parity Gate | HiveDeckCore, HiveDeckTelemetry, MLX, MLXLLM, MLXLMCommon, MLXHuggingFace, HuggingFace, Tokenizers |
+| HiveDeckResilience | Owner authority, Witness quorum, lease attestation, Doctor health audit, Self-Heal Gate | HiveDeckCore, HiveDeckTelemetry, HiveDeckMLX |
+| HiveDeckUI | SwiftUI views for the seven tabs, Slate and HUDdy themes, shared chat view, settings and pairing, swarm view model | HiveDeckCore, HiveDeckDiscovery, HiveDeckTelemetry, HiveDeckMLX, HiveDeckResilience |
+| HiveDeckApp | App entry point, launch options, App Nap prevention | HiveDeckCore, HiveDeckUI |
+| HiveDeckPeerCLI | Command-line helper and headless mesh peer | HiveDeckCore, HiveDeckDiscovery, HiveDeckTelemetry, HiveDeckMLX, HiveDeckResilience |
+
+The products are the libraries above plus the executables `HiveDeckApp` and `HiveDeckPeerCLI`. `HiveDeckMLX` links MLX directly into the app.
+
+---
+
+## Requirements
+
+| Item | Requirement |
+| --- | --- |
+| Hardware | Apple Silicon Mac (M1 or newer) |
+| Operating system | macOS 15.0 or later (deployment target in `Package.swift`, and `LSMinimumSystemVersion` 15.0 in the `Info.plist` written by `scripts/build_dmg.sh`) |
+| Network | Macs on the same Thunderbolt bridge, Ethernet LAN, or Wi-Fi network; TCP port **47821** by default; Bonjour/local network access |
+| Privileges | Standard user account. No administrator password is needed to install or run. |
+| To build from source | Xcode with Swift 6.2 or later toolchain (`swift-tools-version: 6.2`), plus the macOS command-line tools (`actool`, `hdiutil`, `codesign`) |
+
+Models are not bundled. The default catalog references MLX-quantized models from the `mlx-community` organization on Hugging Face:
+
+| Model | Catalog name |
+| --- | --- |
+| `mlx-community/Qwen2.5-0.5B-Instruct-4bit` | Qwen2.5 0.5B · 4-bit |
+| `mlx-community/Qwen2.5-3B-Instruct-4bit` | Qwen2.5 3B · 4-bit |
+| `mlx-community/Qwen3-30B-A3B-4bit` | Qwen3 30B-A3B · 4-bit |
+
+They are downloaded on first use, so the first model load needs internet access. Each model's own license applies.
+
+---
+
+## Install from the DMG
+
+1. Open `HiveDeck.dmg`.
+2. Drag **HiveDeck.app** onto the **Applications** shortcut in the disk image.
+3. Eject the disk image and launch **HiveDeck** from `/Applications`. For an install without administrator rights, drag **HiveDeck.app** into your own `~/Applications` folder instead.
+
+The app is ad-hoc signed (`codesign --sign -`) and is not notarized. If a DMG downloaded from the internet is quarantined and macOS blocks the first launch, remove the quarantine flag in userland:
+
+```zsh
+xattr -dr com.apple.quarantine "/Applications/HiveDeck.app"
+```
+
+macOS may ask whether HiveDeck may accept incoming network connections, and may ask for local network access so it can find peers over Bonjour. Both are needed for other Macs to pair with this one.
+
+Repeat on every Mac that will join the swarm. Each install starts as a solo, one-Mac swarm.
+
+---
+
 ## Build from source
 
 ```zsh
-git clone <repository-url> hivedeck
+git clone https://github.com/davidprush/hivedeck.git hivedeck
 cd hivedeck
 
 # Build and test (use -j 2 on machines with limited memory)
@@ -221,11 +291,36 @@ swift test -j 2
 
 `scripts/build_dmg.sh` builds `HiveDeckApp` and `HiveDeckPeerCLI` in release mode with `-j 2`. It bundles `mlx.metallib` and the SwiftPM resource bundles, writes `Info.plist` (version 1.0.0, build 2), compiles the app icon set (`Resources/Icons/AppIcon.icon`) into `Assets.car` with `actool` and falls back to the committed `Resources/Icons/Assets.car`, adds `Resources/Icons/HiveDeck.icns`, ad-hoc signs the bundle, and creates a drag-to-Applications DMG. It then checks that the DMG holds no unreferenced bytes and writes `dist/HiveDeck.dmg.sha256`.
 
+## Testing
+
+```zsh
+swift build -j 2
+swift test -j 2
+```
+
+`Tests/HiveDeckTests/` holds 68 tests covering roles and role planning, signing, pairing, the mesh and roster gossip, fleet persistence, offline cards, link-path labels and fallback, telemetry, and resilience. They use loopback connections and made-up peers.
+
+After `./scripts/build_dmg.sh`, `scripts/check_dmg_unreferenced.py` checks that the DMG holds no unreferenced bytes, and `dist/HiveDeck.dmg.sha256` holds its SHA-256 checksum.
+
+For screenshots and manual checks, the app can open on a tab with a made-up fixture swarm, for example `HiveDeck.app/Contents/MacOS/HiveDeck --fixture --tab ROLES --snapshot roles.png`. The launch options are listed under [Command-line helpers and launch options](#command-line-helpers-and-launch-options).
+
+## Troubleshooting
+
+- **macOS blocks the first launch of a downloaded DMG.** The app is ad-hoc signed and not notarized. Remove the quarantine flag with `xattr -dr com.apple.quarantine "/Applications/HiveDeck.app"`, or approve the app in System Settings > Privacy & Security.
+- **A Mac does not appear under Bonjour discovered peers.** Allow local network access for HiveDeck when macOS asks, and check that both Macs are on the same network. Otherwise use **Join peer · manual host / IP fallback** with the other Mac's host or IP and port.
+- **Pairing is rejected.** The code expires after 5 minutes and changes with **Rotate Code**; read the current code on the target Mac and try again. Pairing is also rejected if the host's fingerprint does not match.
+- **Other Macs cannot pair with this one.** Allow incoming network connections for HiveDeck when macOS asks. If the default port is taken, HiveDeck uses a free port, which Settings shows.
+- **A Mac shows as `OFFLINE`.** It is asleep, shut down, or off the network. HiveDeck keeps retrying and the card returns when the Mac is reachable. Use **Reassign Roles** to move its roles to a Mac that is online.
+- **Link labels look wrong after a cable is unplugged.** Labels follow the current route or the interface a connection arrived on, and fall back to another path. Give the fallback a few probes, or reconnect the preferred link.
+- **The saved fleet state is stale.** **Settings → Local Fleet State → Reset Local Fleet** returns this Mac to solo mode; then pair it again.
+- **The first model load fails.** Models are downloaded from Hugging Face on first use, so the Mac needs internet access for that first load.
+
 ## Repository layout
 
 ```
 .
 ├── README.md                 This file
+├── CHANGELOG.md              Release history
 ├── LICENSE                   MIT license for HiveDeck's own code
 ├── NOTICE.md                 Third-party software, licenses, and attributions
 ├── LICENSES/                 License texts of the Swift packages and of MLX and its bundled components
@@ -234,6 +329,8 @@ swift test -j 2
 ├── BUILD_BRIEF.md            Original v1 build brief and done criterion
 ├── Package.swift             Swift package: modules, products, and dependencies
 ├── Package.resolved          Pinned dependency versions
+├── docs/
+│   └── screenshots/          Screenshots used in this README
 ├── Resources/
 │   └── Icons/                App icon sources: AppIcon.icon (Icon Composer SVG layers), Assets.car, HiveDeck.icns
 ├── Sources/
@@ -256,25 +353,6 @@ The dependencies are resolved by Swift Package Manager and are not vendored in t
 
 ---
 
-## Modules
-
-Each module is its own Swift target. Lower modules do not depend on the window.
-
-| Module | Job | Depends on |
-| --- | --- | --- |
-| HiveDeckCore | Models, compute and resilience roles, role planning, Ed25519 signing and identity fingerprints, pairing-code sessions, cluster roster, fleet persistence, local host detection | none |
-| HiveDeckDiscovery | Bonjour `_hivedeck._tcp` discovery and advertising, TLS pre-shared-key channels, 6-digit pairing, signed roster gossip, link probing, kernel route lookup, interface classification, link fallback, per-peer path evidence | HiveDeckCore |
-| HiveDeckTelemetry | Pure-userland Metal, IOKit, and Mach telemetry, signed telemetry samples | HiveDeckCore |
-| HiveDeckMLX | MLX runtime engine, model catalog and loading, prefix/KV cache tracking, adaptive speculative decoding, Parity Gate | HiveDeckCore, HiveDeckTelemetry, MLX, MLXLLM, MLXLMCommon, MLXHuggingFace, HuggingFace, Tokenizers |
-| HiveDeckResilience | Owner authority, Witness quorum, lease attestation, Doctor health audit, Self-Heal Gate | HiveDeckCore, HiveDeckTelemetry, HiveDeckMLX |
-| HiveDeckUI | SwiftUI views for the seven tabs, Slate and HUDdy themes, shared chat view, settings and pairing, swarm view model | HiveDeckCore, HiveDeckDiscovery, HiveDeckTelemetry, HiveDeckMLX, HiveDeckResilience |
-| HiveDeckApp | App entry point, launch options, App Nap prevention | HiveDeckCore, HiveDeckUI |
-| HiveDeckPeerCLI | Command-line helper and headless mesh peer | HiveDeckCore, HiveDeckDiscovery, HiveDeckTelemetry, HiveDeckMLX, HiveDeckResilience |
-
-The products are the libraries above plus the executables `HiveDeckApp` and `HiveDeckPeerCLI`. `HiveDeckMLX` links MLX directly into the app.
-
----
-
 ## Scripts
 
 | Script | Purpose |
@@ -293,6 +371,10 @@ The products are the libraries above plus the executables `HiveDeckApp` and `Hiv
 - The repository contains no real IP addresses, hostnames, credentials, or fleet-specific data.
 
 ---
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
