@@ -133,12 +133,17 @@ mkdir -p "$DMG_STAGING"
 cp -R "$APP_DIR" "$DMG_STAGING/HiveDeck.app"
 ln -s /Applications "$DMG_STAGING/Applications"
 
+# "hdiutil create" compresses while the volume is still being written, and leaves superseded chunks behind in the file
+# (how many depends on timing). Converting the finished image writes only the chunks it uses.
+DMG_SCRATCH="$(mktemp -d "$DIST_DIR/dmg-scratch.XXXXXX")"
+trap 'rm -rf "$DMG_SCRATCH"' EXIT
 hdiutil create \
     -volname "HiveDeck" \
     -srcfolder "$DMG_STAGING" \
-    -ov \
-    -format UDZO \
-    "$DMG_PATH"
+    -format UDRO \
+    "$DMG_SCRATCH/HiveDeck.dmg"
+hdiutil convert "$DMG_SCRATCH/HiveDeck.dmg" -format UDZO -o "$DMG_PATH"
+/usr/bin/python3 "$ROOT_DIR/scripts/check_dmg_unreferenced.py" "$DMG_PATH"
 
 shasum -a 256 "$DMG_PATH" | tee "$DMG_PATH.sha256"
 ls -lh "$DMG_PATH"

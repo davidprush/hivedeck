@@ -144,7 +144,8 @@ public enum InterfaceClassifier {
         host.lowercased() == "localhost" || NumericAddress(host)?.isLoopback == true
     }
 
-    /// True when a host is this Mac itself: a loopback host, or an address assigned to one of this Mac's interfaces.
+    /// True when a host is this Mac itself. This describes an address a connection used; an address that is merely
+    /// listed for a peer proves nothing, because another Mac may have supplied it: a loopback host, or an address assigned to one of this Mac's interfaces.
     /// A name counts only when every address it currently resolves to does (cached resolution, safe on the main thread).
     public static func isOnThisMac(host: String) -> Bool {
         if isLoopbackHost(host) { return true }

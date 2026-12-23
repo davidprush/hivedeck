@@ -443,9 +443,8 @@ public final class SwarmViewModel {
         discovery.setOnPeerLinkChanged { [weak self] peerID, host, port, linkType in
             Task { @MainActor in
                 guard let self else { return }
-                // A path without an interface can still be known: it stays on this Mac.
-                let onThisMac = linkType == .unknown
-                    && (self.discovery.currentPath(for: peerID) == .loopback || InterfaceClassifier.isOnThisMac(host: host))
+                // A path without an interface can still be known: the connection itself stayed on this Mac.
+                let onThisMac = linkType == .unknown && self.discovery.currentPath(for: peerID) == .loopback
                 self.applyPeerPathInUse(peerID: peerID, host: host, port: port, linkType: onThisMac ? .loopback : linkType)
             }
         }
@@ -655,7 +654,8 @@ public final class SwarmViewModel {
     /// A peer shows the link its newest path evidence confirms, or unknown when that evidence no longer identifies an
     /// interface. Without evidence, whatever label it had is replaced by the current kernel route to the peer, or unknown
     /// when no route identifies a link (including while its name is still being resolved).
-    /// LOCAL is shown only for a peer this Mac confirms is on this Mac: by its path evidence or its listed address.
+    /// LOCAL is shown only while path evidence shows a loopback connection to that peer. Its listed address, which may
+    /// come from another Mac, never produces LOCAL.
     /// Offline peers have no path. This Mac's own label follows its peers. Nothing is inferred from which links have
     /// carrier, and callers cannot supply a replacement: the closures only stand in for the live lookups.
     /// observedLink returns .unknown for evidence that identifies no interface, and nil for no evidence.
@@ -683,7 +683,7 @@ public final class SwarmViewModel {
             let link: LinkType
             if let confirmed = usable(evidence) {
                 link = confirmed
-            } else if evidence == .loopback || InterfaceClassifier.isOnThisMac(host: peer.hostAddress) {
+            } else if evidence == .loopback {
                 link = .loopback
             } else {
                 // Only a peer without evidence is judged by the route to its listed address.

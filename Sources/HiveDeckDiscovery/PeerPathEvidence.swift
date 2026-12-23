@@ -16,6 +16,34 @@ struct PeerPathEvidence: Sendable {
     /// Set when a later attempt to the outgoing target failed. The route still describes the path, but it no
     /// longer outranks a connection that did arrive.
     var unanswered = false
+    /// Whether the connection stayed on this Mac when it was made. An address that becomes this Mac's own later does
+    /// not turn an earlier network connection into a local one.
+    var viaLoopback = false
+
+    init(source: Source, at: Date, viaLoopback: Bool = false) {
+        self.source = source
+        self.at = at
+        self.viaLoopback = viaLoopback
+    }
+
+    /// Evidence for a connection that just succeeded.
+    static func connected(
+        _ source: Source,
+        at: Date = Date(),
+        route: (String) -> LinkType = currentRoute,
+        arrival: (String, String?) -> LinkType = currentArrival
+    ) -> PeerPathEvidence {
+        let link: LinkType
+        switch source {
+        case .outgoing(let target): link = route(target)
+        case .incoming(let local, let remote): link = arrival(local, remote)
+        }
+        return PeerPathEvidence(source: source, at: at, viaLoopback: link == .loopback)
+    }
+
+    /// No route can show that a peer is still on this Mac, so an outgoing loopback connection must be repeated. Syncs
+    /// run every 3 s, but one round can take about 20 s when another peer is not answering on any of its paths.
+    static let outgoingLoopbackLifetime: TimeInterval = 30
 
     /// Incoming connections close after each exchange, so between two of them (every 3 s) the last one counts for this
     /// long. It never outlives newer evidence: any newer outgoing or incoming result replaces it at once.
@@ -39,7 +67,7 @@ struct PeerPathEvidence: Sendable {
         return path == .loopback ? .unknown : path
     }
 
-    /// Like link, but .loopback when the path is confirmed to stay on this Mac.
+    /// Like link, but .loopback when a recent connection to the peer stayed on this Mac.
     func path(
         now: Date = Date(),
         route: (String) -> LinkType = currentRoute,
@@ -47,10 +75,14 @@ struct PeerPathEvidence: Sendable {
     ) -> LinkType {
         switch source {
         case .outgoing(let target):
-            return route(target)
+            let link = route(target)
+            guard link == .loopback else { return link }
+            let current = viaLoopback && !unanswered && now.timeIntervalSince(at) < Self.outgoingLoopbackLifetime
+            return current ? .loopback : .unknown
         case .incoming(let local, let remote):
             guard now.timeIntervalSince(at) < Self.incomingLifetime else { return .unknown }
-            return arrival(local, remote)
+            let link = arrival(local, remote)
+            return link == .loopback && !viaLoopback ? .unknown : link
         }
     }
 }

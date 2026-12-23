@@ -307,7 +307,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         lock.withLock { pathEvidence[nodeID] }?.link()
     }
 
-    /// Like currentPathLink, but .loopback when the evidence shows the peer is on this Mac.
+    /// Like currentPathLink, but .loopback when a recent connection to the peer stayed on this Mac.
     public func currentPath(for nodeID: String) -> LinkType? {
         lock.withLock { pathEvidence[nodeID] }?.path()
     }
@@ -319,7 +319,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
     /// A successful outgoing connection always replaces earlier evidence, including when its interface is unknown.
     func noteOutgoingPath(nodeID: String, target: String) {
-        lock.withLock { pathEvidence[nodeID] = PeerPathEvidence(source: .outgoing(target: target), at: Date()) }
+        let evidence = PeerPathEvidence.connected(.outgoing(target: target))
+        lock.withLock { pathEvidence[nodeID] = evidence }
     }
 
     /// Records the interface a peer's authenticated connection arrived on and returns the link to show, or nil to
@@ -333,7 +334,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         route: (String) -> LinkType = PeerPathEvidence.currentRoute,
         arrival: (String, String?) -> LinkType = PeerPathEvidence.currentArrival
     ) -> LinkType? {
-        let incoming = PeerPathEvidence(source: .incoming(local: local, remote: remote), at: Date())
+        let incoming = PeerPathEvidence.connected(.incoming(local: local, remote: remote), route: route, arrival: arrival)
         let link = incoming.link(route: route, arrival: arrival)
         guard link != .unknown else {
             // A newer arrival on an unidentified interface ends an older arrival's label. One that stayed on this Mac
