@@ -2183,14 +2183,29 @@ struct HiveDeckTestSuite {
     @MainActor
     func testGenuineLoopbackPeerStaysLocal() async throws {
         let own = try #require(realLocalAddress())
-        // Real: address check and route lookup. Injected: the starting label, listed address and connection event.
+        // Real: a peer listening on this Mac, a TLS sync with it, the evidence that sync records, address check and route
+        // lookup. Injected: the starting label and listed address. The sync uses the listed address, except this Mac's
+        // own network address: the macOS firewall holds connections to it until it allows the test runner, so that peer
+        // is reached at 127.0.0.1.
+        let sameMac = makePass13Service("p17-same")
+        let (sameMacPort, sameMacSession) = try await sameMac.startHosting(port: 0, advertiseBonjour: false)
+        defer { sameMac.stopHosting() }
+        let clusterPSK = try await makePass13Service("p17-joiner")
+            .pairWithHost(host: "localhost", port: sameMacPort, code: sameMacSession.code).clusterPSK
+        func syncWithSameMacPeer(_ vm: SwarmViewModel, at host: String) async {
+            #expect(vm.discovery.currentPath(for: "p17-same") == nil, "\(host)")
+            vm.discovery.registerPeerEndpoint(KnownPeerEndpoint(
+                nodeID: "p17-same", host: host, port: sameMacPort, psk: clusterPSK, tlsFingerprint: sameMac.identity.tlsFingerprint
+            ))
+            await vm.discovery.broadcastRosterAndTelemetry(vm.currentRosterSnapshot())
+        }
         for start in [LinkType.loopback, .unknown, .ethernet] {
             for host in ["localhost", "127.0.0.1", "::1", own.address] {
                 var peer = pass14Peer("p17-same", start)
                 peer.hostAddress = host
                 let (vm, dir) = makePass14ViewModel([peer])
                 defer { try? FileManager.default.removeItem(at: dir) }
-                vm.discovery.noteOutgoingPath(nodeID: "p17-same", target: host)
+                await syncWithSameMacPeer(vm, at: host == own.address ? "127.0.0.1" : host)
                 for _ in 0..<3 {
                     vm.reconcileLocalInterfaceState()
                     #expect(vm.plan.nodes.first(where: { $0.id == "p17-same" })?.linkType == .loopback, "\(start.rawValue) \(host)")
@@ -2200,10 +2215,14 @@ struct HiveDeckTestSuite {
         }
 
         // Path evidence alone, with a listed address that says nothing. Injected: the peer's list entry.
-        let (vm, dir) = makePass14ViewModel([pass14Peer("p17-evidence", .unknown), pass14Peer("p17-paired", .unknown)])
+        let (vm, dir) = makePass14ViewModel([
+            pass14Peer("p17-same", .unknown), pass14Peer("p17-evidence", .unknown), pass14Peer("p17-paired", .unknown)
+        ])
         defer { try? FileManager.default.removeItem(at: dir) }
         func label(_ id: String) -> LinkType? { vm.plan.nodes.first(where: { $0.id == id })?.linkType }
-        // Injected: the event of an outgoing connection to this Mac's own real address.
+        // Real: an outgoing sync with the same-Mac peer.
+        await syncWithSameMacPeer(vm, at: "127.0.0.1")
+        // Injected: the event of an outgoing connection to this Mac's own real address (address rule only).
         vm.discovery.noteOutgoingPath(nodeID: "p17-evidence", target: own.address)
         // Real: a peer pairs over TLS on loopback.
         vm.discovery.setOnPeerPaired { _ in nil }
@@ -2212,13 +2231,16 @@ struct HiveDeckTestSuite {
         _ = try await makePass13Service("p17-paired").pairWithHost(host: "localhost", port: port, code: session.code)
         for _ in 0..<3 {
             vm.reconcileLocalInterfaceState()
+            #expect(label("p17-same") == .loopback)
             #expect(label("p17-evidence") == .loopback)
             #expect(label("p17-paired") == .loopback)
         }
         // Newer evidence that the peer is elsewhere ends LOCAL. Injected: a target that is not this Mac.
-        vm.discovery.noteOutgoingPath(nodeID: "p17-evidence", target: "192.0.2.1")
-        vm.reconcileLocalInterfaceState()
-        #expect(label("p17-evidence") != .loopback)
+        for id in ["p17-same", "p17-evidence"] {
+            vm.discovery.noteOutgoingPath(nodeID: id, target: "192.0.2.1")
+            vm.reconcileLocalInterfaceState()
+            #expect(label(id) != .loopback)
+        }
     }
 
     // MARK: - Pass 18: a listed address never produces LOCAL
