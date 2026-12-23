@@ -2179,23 +2179,79 @@ struct HiveDeckTestSuite {
         }
     }
 
+    /// Accepts TCP connections on one address only and passes the bytes, unread, to a port on 127.0.0.1.
+    /// The macOS application firewall withholds connections to a network address of this Mac from listeners it has not
+    /// allowed, such as an ad-hoc signed test runner. /usr/bin/python3 is signed by Apple, so it can accept there.
+    private final class OwnAddressRelay {
+        let port: UInt16
+        private let process = Process()
+        private let input = Pipe(), output = Pipe()
+        private static let script = """
+        import os, socket, sys, threading
+        def pump(a, b):
+            try:
+                while data := a.recv(65536): b.sendall(data)
+            except OSError: pass
+            for s in (a, b):
+                try: s.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+        def serve():
+            while True:
+                client, _ = server.accept()
+                print("accepted", client.getsockname()[0], flush=True)
+                peer = socket.create_connection(("127.0.0.1", int(sys.argv[2])))
+                for pair in ((client, peer), (peer, client)):
+                    threading.Thread(target=pump, args=pair, daemon=True).start()
+        server = socket.create_server((sys.argv[1], 0))
+        print(server.getsockname()[1], flush=True)
+        threading.Thread(target=serve, daemon=True).start()
+        sys.stdin.read()
+        os._exit(0)
+        """
+
+        init(address: String, forwardingTo target: UInt16) throws {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            process.arguments = ["-c", Self.script, address, String(target)]
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            var line = Data()
+            while line.last != 0x0a {
+                let chunk = output.fileHandleForReading.availableData
+                if chunk.isEmpty { break }
+                line += chunk
+            }
+            port = try #require(UInt16(String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+
+        /// Stops the relay and returns the local address of every connection it accepted.
+        func stop() -> [String] {
+            try? input.fileHandleForWriting.close()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            return text.split(separator: "\n").compactMap { $0.split(separator: " ").last.map(String.init) }
+        }
+    }
+
     @Test("Pass 17: a genuine same-Mac peer shows LOCAL and keeps it")
     @MainActor
     func testGenuineLoopbackPeerStaysLocal() async throws {
         let own = try #require(realLocalAddress())
         // Real: a peer listening on this Mac, a TLS sync with it, the evidence that sync records, address check and route
-        // lookup. Injected: the starting label and listed address. The sync uses the listed address, except this Mac's
-        // own network address: the macOS firewall holds connections to it until it allows the test runner, so that peer
-        // is reached at 127.0.0.1.
+        // lookup. Injected: the starting label and listed address. Every sync connects to the listed address. At this
+        // Mac's own network address a relay accepts the connection (see OwnAddressRelay); TLS still runs end to end
+        // between the two services. testOwnAddressConnectionWithoutRelay covers the peer accepting there itself.
         let sameMac = makePass13Service("p17-same")
         let (sameMacPort, sameMacSession) = try await sameMac.startHosting(port: 0, advertiseBonjour: false)
         defer { sameMac.stopHosting() }
         let clusterPSK = try await makePass13Service("p17-joiner")
             .pairWithHost(host: "localhost", port: sameMacPort, code: sameMacSession.code).clusterPSK
+        let relay = try OwnAddressRelay(address: own.address, forwardingTo: sameMacPort)
+        defer { _ = relay.stop() }
         func syncWithSameMacPeer(_ vm: SwarmViewModel, at host: String) async {
             #expect(vm.discovery.currentPath(for: "p17-same") == nil, "\(host)")
             vm.discovery.registerPeerEndpoint(KnownPeerEndpoint(
-                nodeID: "p17-same", host: host, port: sameMacPort, psk: clusterPSK, tlsFingerprint: sameMac.identity.tlsFingerprint
+                nodeID: "p17-same", host: host, port: host == own.address ? relay.port : sameMacPort,
+                psk: clusterPSK, tlsFingerprint: sameMac.identity.tlsFingerprint
             ))
             await vm.discovery.broadcastRosterAndTelemetry(vm.currentRosterSnapshot())
         }
@@ -2205,7 +2261,7 @@ struct HiveDeckTestSuite {
                 peer.hostAddress = host
                 let (vm, dir) = makePass14ViewModel([peer])
                 defer { try? FileManager.default.removeItem(at: dir) }
-                await syncWithSameMacPeer(vm, at: host == own.address ? "127.0.0.1" : host)
+                await syncWithSameMacPeer(vm, at: host)
                 for _ in 0..<3 {
                     vm.reconcileLocalInterfaceState()
                     #expect(vm.plan.nodes.first(where: { $0.id == "p17-same" })?.linkType == .loopback, "\(start.rawValue) \(host)")
@@ -2220,8 +2276,9 @@ struct HiveDeckTestSuite {
         ])
         defer { try? FileManager.default.removeItem(at: dir) }
         func label(_ id: String) -> LinkType? { vm.plan.nodes.first(where: { $0.id == id })?.linkType }
-        // Real: an outgoing sync with the same-Mac peer.
-        await syncWithSameMacPeer(vm, at: "127.0.0.1")
+        // Real: an outgoing sync with the same-Mac peer at this Mac's own network address.
+        await syncWithSameMacPeer(vm, at: own.address)
+        #expect(relay.stop() == [String](repeating: own.address, count: 4)) // three listed cases and this one
         // Injected: the event of an outgoing connection to this Mac's own real address (address rule only).
         vm.discovery.noteOutgoingPath(nodeID: "p17-evidence", target: own.address)
         // Real: a peer pairs over TLS on loopback.
@@ -2241,6 +2298,40 @@ struct HiveDeckTestSuite {
             vm.reconcileLocalInterfaceState()
             #expect(label(id) != .loopback)
         }
+    }
+
+    @Test("Pass 20: a direct connection to this Mac's own network address shows LOCAL if it completes, otherwise unknown")
+    @MainActor
+    func testOwnAddressConnectionWithoutRelay() async throws {
+        // Real: the peer listens in this process and the sync connects to it at this Mac's own network address. Whether
+        // it completes depends on the macOS application firewall, so both outcomes are checked, using what the peer saw.
+        let own = try #require(realLocalAddress())
+        let sameMac = makePass13Service("p20-own")
+        let seen = PairedNodeBox()
+        sameMac.setOnPeerTelemetryReceived { id, _ in
+            seen.node = SwarmNode(id: id, displayName: "", chipName: "", memoryTotalGB: 0, hostAddress: "")
+        }
+        let (port, session) = try await sameMac.startHosting(port: 0, advertiseBonjour: false)
+        defer { sameMac.stopHosting() }
+        let clusterPSK = try await makePass13Service("p20-joiner")
+            .pairWithHost(host: "localhost", port: port, code: session.code).clusterPSK
+        seen.node = nil
+
+        var peer = pass14Peer("p20-own", .unknown)
+        peer.hostAddress = own.address
+        let (vm, dir) = makePass14ViewModel([peer])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        vm.discovery.registerPeerEndpoint(KnownPeerEndpoint(
+            nodeID: "p20-own", host: own.address, port: port, psk: clusterPSK, tlsFingerprint: sameMac.identity.tlsFingerprint
+        ))
+        await vm.discovery.broadcastRosterAndTelemetry(vm.currentRosterSnapshot())
+        vm.reconcileLocalInterfaceState()
+
+        let completed = seen.node != nil
+        let label = vm.plan.nodes.first(where: { $0.id == "p20-own" })?.linkType
+        print("Own-address sync without relay: \(completed ? "completed" : "not accepted by the peer"), label \(label?.rawValue ?? "none")")
+        #expect(vm.discovery.currentPath(for: "p20-own") == (completed ? .loopback : nil))
+        #expect(label == (completed ? .loopback : .unknown))
     }
 
     // MARK: - Pass 18: a listed address never produces LOCAL
