@@ -1,0 +1,10 @@
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+dist/
+build-artifacts/
+.DS_Store
+*.dmg
+*.sha256
+.build-release/
