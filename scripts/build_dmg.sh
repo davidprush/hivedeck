@@ -6,7 +6,7 @@ DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 mkdir -p "$DIST_DIR"
 APP_DIR="$DIST_DIR/HiveDeck.app"
 DMG_STAGING="$DIST_DIR/dmg-staging"
-DMG_PATH="$DIST_DIR/HiveDeck.dmg"
+DMG_PATH="${DMG_PATH:-$DIST_DIR/HiveDeck-2.0.0.dmg}"
 
 echo "=== Building standalone native mlx-swift HiveDeck release binaries (-j 2 to respect swap cap) ==="
 cd "$ROOT_DIR"
@@ -25,6 +25,7 @@ for prefix in "$PATH_MAP_ROOT" "$ROOT_DIR" "$HOME"; do
   )
 done
 swift build -c release -j 2 --scratch-path "$SCRATCH_DIR" "${REMAP[@]}" --product HiveDeckApp
+swift build -c release -j 2 --scratch-path "$SCRATCH_DIR" "${REMAP[@]}" --product HiveDeckWorker
 swift build -c release -j 2 --scratch-path "$SCRATCH_DIR" "${REMAP[@]}" --product HiveDeckPeerCLI
 
 BIN_DIR="$(swift build -c release --scratch-path "$SCRATCH_DIR" --show-bin-path)"
@@ -32,9 +33,10 @@ rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH" "$DMG_PATH.sha256"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Helpers" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_DIR/HiveDeckApp" "$APP_DIR/Contents/MacOS/HiveDeck"
+cp "$BIN_DIR/HiveDeckWorker" "$APP_DIR/Contents/MacOS/HiveDeckWorker"
 cp "$BIN_DIR/HiveDeckPeerCLI" "$APP_DIR/Contents/Helpers/HiveDeckPeerCLI"
-chmod +x "$APP_DIR/Contents/MacOS/HiveDeck" "$APP_DIR/Contents/Helpers/HiveDeckPeerCLI"
-strip -S -x "$APP_DIR/Contents/MacOS/HiveDeck" "$APP_DIR/Contents/Helpers/HiveDeckPeerCLI"
+chmod +x "$APP_DIR/Contents/MacOS/HiveDeck" "$APP_DIR/Contents/MacOS/HiveDeckWorker" "$APP_DIR/Contents/Helpers/HiveDeckPeerCLI"
+strip -S -x "$APP_DIR/Contents/MacOS/HiveDeck" "$APP_DIR/Contents/MacOS/HiveDeckWorker" "$APP_DIR/Contents/Helpers/HiveDeckPeerCLI"
 
 echo "=== Bundling native mlx-swift Metal shader library (mlx.metallib / Cmlx bundle) ==="
 METALLIB_FOUND=0
@@ -85,9 +87,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>200</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -140,9 +142,21 @@ if [ ! -s "$APP_DIR/Contents/Resources/AppIcon.icns" ]; then
 fi
 echo "Bundled AppIcon.icns ($(ls -lh "$APP_DIR/Contents/Resources/AppIcon.icns" | awk '{print $5}'))"
 
+echo "=== Bundling LICENSE, NOTICE, and LICENSES/ ==="
+if [ ! -f "$ROOT_DIR/LICENSE" ] || [ ! -f "$ROOT_DIR/NOTICE" ] || [ ! -d "$ROOT_DIR/LICENSES" ]; then
+  echo "ERROR: LICENSE, NOTICE, or LICENSES/ is missing" >&2
+  exit 1
+fi
+cp "$ROOT_DIR/LICENSE" "$APP_DIR/Contents/Resources/LICENSE"
+cp "$ROOT_DIR/NOTICE" "$APP_DIR/Contents/Resources/NOTICE"
+rm -rf "$APP_DIR/Contents/Resources/LICENSES"
+cp -R "$ROOT_DIR/LICENSES" "$APP_DIR/Contents/Resources/LICENSES"
+echo "Bundled license files: $(find "$APP_DIR/Contents/Resources/LICENSES" -type f | wc -l | tr -d ' ')"
+
 echo "=== Ad-hoc codesigning HiveDeck.app (zero password prompts) ==="
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR/Contents/MacOS/HiveDeckWorker"
 
 echo "=== Creating drag-to-Applications HiveDeck.dmg ==="
 mkdir -p "$DMG_STAGING"

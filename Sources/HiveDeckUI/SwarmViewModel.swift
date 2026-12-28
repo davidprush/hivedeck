@@ -90,6 +90,40 @@ public final class SwarmViewModel {
     public var chatDraft: String = ""
     public var isChatDrawerOpen: Bool = false
 
+    // HiveDeck 2.0.0: Memory Guardrail, Live Telemetry & Cancellable Inference
+    public var hardwareMemoryProfile: HardwareMemoryProfile = HardwareMemoryProfile.current()
+    public var liveTelemetry: InferenceTelemetrySnapshot = InferenceTelemetrySnapshot()
+    public var lastCancelLatencyMs: Double?
+    internal var activeInferenceTask: Task<Void, Never>?
+
+    // HiveDeck 2.0.0: Scoped Project Workspace
+    public let workspaceManager = ProjectWorkspaceManager()
+    public var showWorkspacePanel: Bool = false
+    public var workspaceRootName: String?
+    public var workspaceAccessMode: WorkspaceAccessMode = .readOnly
+    public var workspaceFiles: [WorkspaceTreeEntry] = []
+    public var workspaceSearchQuery: String = ""
+    public var workspaceSearchHits: [WorkspaceSearchHit] = []
+    public var workspaceSelectedFile: String?
+    public var workspaceSelectedFileContent: String = ""
+    public var workspacePatches: [ProposedPatch] = []
+    public var workspaceCommands: [PendingCommandRequest] = []
+    public var workspacePrefixDigest: String?
+    public var workspaceStatusMessage: String?
+
+    // HiveDeck 2.0.0: Web Search & Research Mode
+    public let webResearchService = WebResearchService()
+    public var researchModeEnabled: Bool = false
+    public var webSearchSettings: WebSearchSettings = WebSearchSettings()
+    public var lastResearchResult: WebResearchResult?
+    public var isSearchingWeb: Bool = false
+
+    // HiveDeck 2.0.0: Opt-In Local API Bridge (Loopback 127.0.0.1:11435)
+    public var apiBridgeConfig: LocalAPIBridgeConfig = LocalAPIBridgeConfig()
+    public var apiBridgeRunning: Bool = false
+    public var apiBridgeStatusText: String = "Off (loopback 127.0.0.1:11435/v1 · opt-in)"
+    internal var localAPIServer: LocalAPIBridgeServer?
+
     // Resilience & Event Feed
     public var doctorReport: DoctorHealthReport?
     public var eventFeed: [SwarmFeedEntry] = []
@@ -134,6 +168,7 @@ public final class SwarmViewModel {
         fixtureFallbackLocalViewpoint: Bool = false,
         fixtureLongNames: Bool = false,
         fixtureNotice: Bool = false,
+        fixtureV2Scenario: String? = nil,
         persistenceStore: FleetPersistenceStore = FleetPersistenceStore(),
         autoStartNetworking: Bool = true
     ) {
@@ -266,6 +301,9 @@ public final class SwarmViewModel {
                     )
                 )
             ]
+            if let scenario = fixtureV2Scenario {
+                self.applyV2FixtureScenario(scenario)
+            }
         } else {
             let localInfo = LocalHostDetector.detect()
             let initialSnap = telemetryCollector.sample()
@@ -1166,27 +1204,87 @@ public final class SwarmViewModel {
             inferenceErrorMessage = "Enter a message to send to the MLX swarm."
             return
         }
+        let check = selectedModelAssessment
+        guard check.allowed else {
+            inferenceErrorMessage = "\(check.badgeText): \(check.reason)"
+            return
+        }
         inferenceErrorMessage = nil
         chatMessages.append(HiveDeckChatMessage(role: .user, content: trimmed))
         chatDraft = ""
         isRunningInference = true
         let activePlan = plan
-        let req = InferenceRequest(prompt: trimmed, modelID: plan.modelID, maxTokens: 64, deterministic: true)
+        let doResearch = researchModeEnabled
+        let searchSettings = webSearchSettings
+        let prefixDigest = workspacePrefixDigest
 
-        Task {
-            defer { self.isRunningInference = false }
+        let assistantID = UUID().uuidString
+        chatMessages.append(HiveDeckChatMessage(id: assistantID, role: .assistant, content: doResearch ? "Searching web & preparing fenced sources…" : "Starting isolated MLX worker…"))
+
+        activeInferenceTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isRunningInference = false
+                self.isSearchingWeb = false
+                self.activeInferenceTask = nil
+            }
             do {
-                let res = try await mlxEngine.runInference(request: req, plan: activePlan, telemetryCollector: telemetryCollector)
+                var effectivePrompt = trimmed
+                var citations: [WebCitation] = []
+                if doResearch {
+                    self.isSearchingWeb = true
+                    let research = try await self.webResearchService.research(query: trimmed, settings: searchSettings, fetchTopN: 2)
+                    self.lastResearchResult = research
+                    citations = research.citations
+                    self.isSearchingWeb = false
+                    effectivePrompt = research.fencedContext + "\n\nUser Question: " + trimmed
+                }
+
+                let req = InferenceRequest(
+                    prompt: effectivePrompt,
+                    modelID: activePlan.modelID,
+                    maxTokens: 256,
+                    deterministic: true,
+                    kvBits: 4,
+                    maxContextTokens: self.selectedModelDescriptor.recommendedContextTokens,
+                    projectPrefixDigest: prefixDigest
+                )
+
+                let finalCitations = citations
+                let res = try await self.mlxEngine.runStreamingInference(
+                    request: req,
+                    plan: activePlan,
+                    profile: self.hardwareMemoryProfile,
+                    telemetryCollector: self.telemetryCollector,
+                    onEvent: { [weak self] event in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            if case .token(let tok, let snap) = event {
+                                self.liveTelemetry = snap
+                                if let idx = self.chatMessages.firstIndex(where: { $0.id == assistantID }) {
+                                    let prev = self.chatMessages[idx].content
+                                    let base = (prev.hasPrefix("Starting isolated") || prev.hasPrefix("Searching web")) ? "" : prev
+                                    self.chatMessages[idx] = HiveDeckChatMessage(id: assistantID, role: .assistant, content: base + tok, citations: finalCitations)
+                                }
+                            }
+                        }
+                    }
+                )
                 self.lastInferenceResult = res
-                self.compositor = mlxEngine.compositorMetrics
+                self.compositor = self.mlxEngine.compositorMetrics
                 let metrics = ChatTurnMetrics(
                     decodeTokPerSec: res.decodeTokPerSec,
                     prefillTokPerSec: res.prefillTokPerSec,
                     tokensGenerated: res.tokensGenerated,
                     prefixCacheHitRate: res.prefixCacheHitRate,
-                    deviceName: res.deviceName
+                    deviceName: res.deviceName,
+                    ttftMs: res.ttftMs,
+                    wiredVRAMPercent: res.wiredVRAMPercent,
+                    kvCacheMB: res.kvCacheMB
                 )
-                self.chatMessages.append(HiveDeckChatMessage(role: .assistant, content: res.generatedText, metrics: metrics))
+                if let idx = self.chatMessages.firstIndex(where: { $0.id == assistantID }) {
+                    self.chatMessages[idx] = HiveDeckChatMessage(id: assistantID, role: .assistant, content: res.generatedText, metrics: metrics, citations: citations)
+                }
                 if let localIdx = self.plan.nodes.firstIndex(where: { $0.isLocal }) {
                     self.plan.nodes[localIdx].telemetry.decodeTokPerSec = res.decodeTokPerSec
                     self.plan.nodes[localIdx].telemetry.prefillTokPerSec = res.prefillTokPerSec
@@ -1195,8 +1293,12 @@ public final class SwarmViewModel {
                 self.appendFeed(
                     kind: .parity,
                     roleTag: "DOCTOR",
-                    message: String(format: "Chat MLX turn: %.1f tok/s decode · %d tokens · KV hit %.0f%%", res.decodeTokPerSec, res.tokensGenerated, res.prefixCacheHitRate * 100)
+                    message: String(format: "Chat MLX turn: %.1f tok/s decode · TTFT %.0f ms · %d tokens", res.decodeTokPerSec, res.ttftMs, res.tokensGenerated)
                 )
+            } catch is CancellationError {
+                self.inferenceErrorMessage = "Inference cancelled."
+            } catch let err as MLXRuntimeError where err == .cancelled {
+                self.inferenceErrorMessage = "Inference cancelled."
             } catch {
                 self.inferenceErrorMessage = error.localizedDescription
             }
@@ -1209,17 +1311,44 @@ public final class SwarmViewModel {
             inferenceErrorMessage = "Enter a prompt to run MLX inference."
             return
         }
+        let check = selectedModelAssessment
+        guard check.allowed else {
+            inferenceErrorMessage = "\(check.badgeText): \(check.reason)"
+            return
+        }
         inferenceErrorMessage = nil
         isRunningInference = true
         let activePlan = plan
-        let req = InferenceRequest(prompt: prompt, modelID: plan.modelID, maxTokens: 48, deterministic: true)
+        let req = InferenceRequest(
+            prompt: prompt,
+            modelID: plan.modelID,
+            maxTokens: 128,
+            deterministic: true,
+            kvBits: 4,
+            maxContextTokens: selectedModelDescriptor.recommendedContextTokens,
+            projectPrefixDigest: workspacePrefixDigest
+        )
 
-        Task {
-            defer { self.isRunningInference = false }
+        activeInferenceTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.isRunningInference = false
+                self.activeInferenceTask = nil
+            }
             do {
-                let res = try await mlxEngine.runInference(request: req, plan: activePlan, telemetryCollector: telemetryCollector)
+                let res = try await self.mlxEngine.runStreamingInference(
+                    request: req,
+                    plan: activePlan,
+                    profile: self.hardwareMemoryProfile,
+                    telemetryCollector: self.telemetryCollector,
+                    onEvent: { event in
+                        if case .token(_, let snap) = event {
+                            Task { @MainActor in self.liveTelemetry = snap }
+                        }
+                    }
+                )
                 self.lastInferenceResult = res
-                self.compositor = mlxEngine.compositorMetrics
+                self.compositor = self.mlxEngine.compositorMetrics
                 if let localIdx = self.plan.nodes.firstIndex(where: { $0.isLocal }) {
                     self.plan.nodes[localIdx].telemetry.decodeTokPerSec = res.decodeTokPerSec
                     self.plan.nodes[localIdx].telemetry.prefillTokPerSec = res.prefillTokPerSec
@@ -1230,6 +1359,10 @@ public final class SwarmViewModel {
                     roleTag: "DOCTOR",
                     message: String(format: "MLX inference complete: %.1f tok/s decode · %d tokens on %@", res.decodeTokPerSec, res.tokensGenerated, res.deviceName)
                 )
+            } catch is CancellationError {
+                self.inferenceErrorMessage = "Inference cancelled."
+            } catch let err as MLXRuntimeError where err == .cancelled {
+                self.inferenceErrorMessage = "Inference cancelled."
             } catch {
                 self.inferenceErrorMessage = error.localizedDescription
             }
@@ -1312,7 +1445,7 @@ public final class SwarmViewModel {
         )
     }
 
-    private func appendFeed(kind: SwarmFeedEntry.Kind, roleTag: String, message: String, isAlert: Bool = false) {
+    internal func appendFeed(kind: SwarmFeedEntry.Kind, roleTag: String, message: String, isAlert: Bool = false) {
         eventFeed.insert(SwarmFeedEntry(kind: kind, roleTag: roleTag, message: message, isAlert: isAlert), at: 0)
         if eventFeed.count > 24 { eventFeed.removeLast() }
     }

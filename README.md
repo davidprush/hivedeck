@@ -8,7 +8,7 @@ HiveDeck is **system-agnostic**. It contains no hardcoded hostnames, IP addresse
 
 The interface follows macOS light or dark by default (System). Dark, Light, HUDdy and HUDdy Slate, the last two in the Ops Centre visual style, are optional in Settings, Appearance. It uses a single-viewport layout with seven tabs: `FLEET`, `CHAT`, `ROLES`, `TELEMETRY`, `MODELS`, `RESILIENCE`, and `SETTINGS`.
 
-Current version: 1.0.0, build 2 (prerelease).
+Current version: 2.0.0, build 200.
 
 ## Highlights
 
@@ -17,6 +17,11 @@ Current version: 1.0.0, build 2 (prerelease).
 - **Any local link.** Thunderbolt, Ethernet and Wi-Fi are detected and labeled for each peer, with fallback between them.
 - **Two-layer roles with self-healing.** MLX compute roles plus an Owner, Doctor and Witness resilience ring.
 - **Offline Macs stay visible.** An unavailable Mac stays as an `OFFLINE` card with auto-reconnect, and its roles can be reassigned.
+- **Smart model advisor and memory guardrails.** The `MODELS` tab recommends MLX models that fit the Mac's safe GPU budget, and blocks a model that would exceed it.
+- **Scoped project workspace.** Chat can review a chosen project folder, propose a unified diff for approval, and keep an undo snapshot. `.git`, `.env`, and key files stay protected, and a sandboxed command runs only after explicit approval.
+- **Cited web research.** An optional research mode answers with citations. DuckDuckGo Lite is the default; Brave Search and a self-hosted SearXNG endpoint are optional.
+- **Isolated worker.** MLX generation can run in `HiveDeckWorker`, so a cancel returns quickly and a stuck generation does not freeze the window.
+- **Opt-in local API bridge.** An OpenAI-compatible API and an MCP server stay off by default and, when enabled, listen only on loopback.
 
 ## Contents
 
@@ -70,7 +75,7 @@ Peers exchange pairing messages, signed status and telemetry, and the signed clu
 
 ## Tab-by-tab guide
 
-The Dark and Light pictures were taken with the theme update of December 24, 2026. The others are from the first build 2 release in the HUDdy Slate theme. All use the app's built-in fixture swarm (made-up Macs named Node-A to Node-D).
+The pictures below are HiveDeck 2.0.0 in the Dark and Light looks, using the app's built-in fixture swarm of made-up Macs.
 
 | Tab | What it holds |
 | --- | --- |
@@ -94,34 +99,25 @@ On a fleet card, each peer's link is labeled `THUNDERBOLT`, `ETHERNET`, `WI-FI`,
 | --- | --- |
 | ![FLEET in the Dark look: four fixture Macs](docs/screenshots/fleet-dark.png) | ![FLEET in the Light look: four fixture Macs](docs/screenshots/fleet-light.png) |
 
-| Fleet (HUDdy Slate) | Fleet with an offline Mac |
+### Chat, workspace, and web research
+
+`CHAT` is the shared MLX chat, also available as the drawer and as a pop-out window. In 2.0.0 it can open a scoped project workspace, with inline diff approval, or cited web research.
+
+| Scoped workspace and diff approval | Cited web research |
 | --- | --- |
-| ![FLEET: three fixture Macs with roles, telemetry and topology](docs/screenshots/fleet-slate.png) | ![FLEET: Node-C offline with auto-reconnect](docs/screenshots/fleet-offline-slate.png) |
-| ![FLEET: four fixture Macs with the Chat Drawer open](docs/screenshots/fleet-chat-drawer-slate.png) | |
+| ![CHAT with the scoped project workspace: a proposed patch, inline diff approval, and a sandboxed command waiting for approval](docs/screenshots/workspace-diff-dark.png) | ![CHAT in research mode: a cited answer with source links](docs/screenshots/web-research-dark.png) |
 
-### Chat and Roles
+### Models
 
-`CHAT` is the shared MLX chat, also available as the drawer and as a pop-out window. `ROLES` assigns the compute role and the resilience roles on each card, with preview, confirm, cancel and undo.
+`MODELS` is the smart MLX model advisor. It groups models by the memory they need, marks the recommended model, and blocks a model that exceeds the safe GPU budget.
 
-| Chat | Roles |
-| --- | --- |
-| ![CHAT: shared MLX chat with a reply and its throughput](docs/screenshots/chat-slate.png) | ![ROLES: two-layer role assignment on each swarm card](docs/screenshots/roles-slate.png) |
-
-### Telemetry and Models
-
-`TELEMETRY` shows the live GPU, memory and thermal HUDs for each Mac. `MODELS` picks the MLX model, runs a verified prompt and runs the Parity Gate.
-
-| Telemetry | Models |
-| --- | --- |
-| ![TELEMETRY: live GPU, memory and thermal HUDs](docs/screenshots/telemetry-slate.png) | ![MODELS: MLX model picker, verified prompt and Parity Gate](docs/screenshots/models-slate.png) |
-
-### Resilience and Settings
-
-`RESILIENCE` runs the Doctor health audit and simulates a worker drop to exercise the Self-Heal Gate, and shows the event feed. `SETTINGS` shows this Mac's pairing code, fingerprint and port, the Bonjour peers, the manual host/IP fallback, the theme and Reset Local Fleet. Settings is described here without a screenshot.
-
-| Resilience |
+| Model advisor |
 | --- |
-| ![RESILIENCE: Doctor health audit, simulated worker drop and event feed](docs/screenshots/resilience-slate.png) |
+| ![MODELS: smart MLX model advisor with memory guardrails, recommended and blocked models](docs/screenshots/model-advisor-dark.png) |
+
+### Roles, Telemetry, Resilience, and Settings
+
+`ROLES` assigns the compute role and the resilience roles on each card, with preview, confirm, cancel and undo. `TELEMETRY` shows the live GPU, memory and thermal HUDs for each Mac. `RESILIENCE` runs the Doctor health audit and simulates a worker drop to exercise the Self-Heal Gate. `SETTINGS` covers web research, the opt-in loopback API bridge, pairing, appearance, and Reset Local Fleet. These tabs are described here without separate screenshots.
 
 ## First run
 
@@ -233,9 +229,10 @@ Each module is its own Swift target. Lower modules do not depend on the window.
 | HiveDeckResilience | Owner authority, Witness quorum, lease attestation, Doctor health audit, Self-Heal Gate | HiveDeckCore, HiveDeckTelemetry, HiveDeckMLX |
 | HiveDeckUI | SwiftUI views for the seven tabs, System, Dark, Light, HUDdy and HUDdy Slate looks, shared chat view, settings and pairing, swarm view model | HiveDeckCore, HiveDeckDiscovery, HiveDeckTelemetry, HiveDeckMLX, HiveDeckResilience |
 | HiveDeckApp | App entry point, launch options, App Nap prevention | HiveDeckCore, HiveDeckUI |
+| HiveDeckWorker | Isolated MLX worker process used for generation and cancellation | HiveDeckCore, HiveDeckMLX |
 | HiveDeckPeerCLI | Command-line helper and headless mesh peer | HiveDeckCore, HiveDeckDiscovery, HiveDeckTelemetry, HiveDeckMLX, HiveDeckResilience |
 
-The products are the libraries above plus the executables `HiveDeckApp` and `HiveDeckPeerCLI`. `HiveDeckMLX` links MLX directly into the app.
+The products are the libraries above plus the executables `HiveDeckApp`, `HiveDeckWorker`, and `HiveDeckPeerCLI`. `HiveDeckMLX` links MLX directly into the app.
 
 ---
 
@@ -293,7 +290,7 @@ swift test -j 2
 ./scripts/build_dmg.sh
 ```
 
-`scripts/build_dmg.sh` builds `HiveDeckApp` and `HiveDeckPeerCLI` in release mode with `-j 2`. It bundles `mlx.metallib` and the SwiftPM resource bundles, writes `Info.plist` (version 1.0.0, build 2), compiles the app icon set (`Resources/Icons/AppIcon.icon`) into `Assets.car` with `actool` and falls back to the committed `Resources/Icons/Assets.car`, adds `Resources/Icons/HiveDeck.icns`, ad-hoc signs the bundle, and creates a drag-to-Applications DMG. It then checks that the DMG holds no unreferenced bytes and writes `dist/HiveDeck.dmg.sha256`.
+`scripts/build_dmg.sh` builds `HiveDeckApp`, `HiveDeckWorker`, and `HiveDeckPeerCLI` in release mode with `-j 2`. It bundles `mlx.metallib` and the SwiftPM resource bundles, writes `Info.plist` (version 2.0.0, build 200), compiles the app icon set (`Resources/Icons/AppIcon.icon`) into `Assets.car` with `actool` and falls back to the committed `Resources/Icons/Assets.car`, adds `Resources/Icons/HiveDeck.icns`, ad-hoc signs the bundle, and creates a drag-to-Applications DMG. It then checks that the DMG holds no unreferenced bytes and writes `dist/HiveDeck.dmg.sha256`.
 
 ## Testing
 
@@ -302,7 +299,7 @@ swift build -j 2
 swift test -j 2
 ```
 
-`Tests/HiveDeckTests/` holds 68 tests covering roles and role planning, signing, pairing, the mesh and roster gossip, fleet persistence, offline cards, link-path labels and fallback, telemetry, and resilience. They use loopback connections and made-up peers.
+`Tests/HiveDeckTests/` holds 84 tests covering roles and role planning, signing, pairing, the mesh and roster gossip, fleet persistence, offline cards, link-path labels and fallback, telemetry, resilience, and the 2.0.0 memory guardrails, workspace, web research, and local API bridge. They use loopback connections and made-up peers.
 
 After `./scripts/build_dmg.sh`, `scripts/check_dmg_unreferenced.py` checks that the DMG holds no unreferenced bytes, and `dist/HiveDeck.dmg.sha256` holds its SHA-256 checksum.
 
@@ -327,6 +324,7 @@ For screenshots and manual checks, the app can open on a tab with a made-up fixt
 ├── CHANGELOG.md              Release history
 ├── LICENSE                   MIT license for HiveDeck's own code
 ├── NOTICE.md                 Third-party software, licenses, and attributions
+├── NOTICE                    Notices bundled inside HiveDeck.app
 ├── LICENSES/                 License texts of the Swift packages and of MLX and its bundled components
 │   ├── swift/
 │   └── mlx/
@@ -345,6 +343,7 @@ For screenshots and manual checks, the app can open on a tab with a made-up fixt
 │   ├── HiveDeckResilience/   Owner/Doctor/Witness self-heal, parity gate, and recovery logic
 │   ├── HiveDeckUI/           SwiftUI views, theme, shared chat view, settings and pairing, swarm view model
 │   ├── HiveDeckApp/          macOS app entry point
+│   ├── HiveDeckWorker/       Isolated MLX worker process
 │   └── HiveDeckPeerCLI/      Helper and CLI peer service, bundled in Contents/Helpers
 ├── Tests/
 │   └── HiveDeckTests/        Unit, pairing, mesh, persistence, link-path, and resilience tests
@@ -371,7 +370,9 @@ The dependencies are resolved by Swift Package Manager and are not vendored in t
 - HiveDeck stores its node identity and fleet state locally in `~/Library/Application Support/HiveDeck/`.
 - Pairing requires the 6-digit code displayed on the target Mac, and peer connections use TLS with pre-shared keys derived from the pairing code or the swarm's cluster key.
 - Signed status, telemetry, and roster messages are verified with each node's Ed25519 identity.
-- The only network access beyond the local swarm is downloading a model from Hugging Face the first time it is loaded.
+- The only network access beyond the local swarm is downloading a model from Hugging Face the first time it is loaded, plus web research when you turn that mode on.
+- The local API bridge and MCP server are off by default. When enabled, they listen only on loopback.
+- The scoped workspace stays inside the folder you choose, blocks `.git`, `.env`, and key files, and does not run a command until you approve it.
 - The repository contains no real IP addresses, hostnames, credentials, or fleet-specific data.
 
 ---

@@ -2,7 +2,20 @@
 
 All notable changes to HiveDeck are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-HiveDeck is at version 1.0.0, build 2. The app does not store the development pass number.
+HiveDeck is at version 2.0.0, build 200. The app does not store the development pass number.
+
+## [2.0.0] - 2026-12-28
+
+HiveDeck 2.0.0, build 200.
+
+### Added
+
+- Memory guardrails and a smart MLX model advisor on the Models tab, which recommends models that fit the safe GPU budget and blocks models that exceed it.
+- Isolated `HiveDeckWorker` process for MLX generation, so a cancel returns quickly.
+- Scoped project workspace with inline diff approval, an undo snapshot, and sandboxed commands that run only after explicit approval. `.git`, `.env`, and key files stay protected.
+- Cited web research, with DuckDuckGo Lite by default and optional Brave Search or a self-hosted SearXNG endpoint.
+- Opt-in OpenAI-compatible local API and MCP bridge, off by default and bound to loopback only.
+- MIT `LICENSE`, `NOTICE`, and upstream license texts bundled in `HiveDeck.app`.
 
 ## [1.0.0 ec15e60d] - 2026-12-24
 
@@ -45,3 +58,4 @@ Prerelease, built from the Pass 20 source.
 
 [1.0.0 ec15e60d]: https://github.com/davidprush/hivedeck/releases/tag/v1.0.0-ec15e60d
 [1.0.0 build 2]: https://github.com/davidprush/hivedeck/releases/tag/v1.0.0-build.2
+[2.0.0]: https://github.com/davidprush/hivedeck/releases/tag/v2.0.0

@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "HiveDeckResilience", targets: ["HiveDeckResilience"]),
         .library(name: "HiveDeckUI", targets: ["HiveDeckUI"]),
         .executable(name: "HiveDeckApp", targets: ["HiveDeckApp"]),
+        .executable(name: "HiveDeckWorker", targets: ["HiveDeckWorker"]),
         .executable(name: "HiveDeckPeerCLI", targets: ["HiveDeckPeerCLI"])
     ],
     dependencies: [
@@ -65,6 +66,20 @@ let package = Package(
         .executableTarget(
             name: "HiveDeckApp",
             dependencies: ["HiveDeckCore", "HiveDeckUI"]
+        ),
+        .executableTarget(
+            name: "HiveDeckWorker",
+            dependencies: [
+                "HiveDeckCore",
+                "HiveDeckTelemetry",
+                "HiveDeckMLX",
+                .product(name: "MLX", package: "mlx-swift"),
+                .product(name: "MLXLLM", package: "mlx-swift-lm"),
+                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
+                .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
+                .product(name: "HuggingFace", package: "swift-huggingface"),
+                .product(name: "Tokenizers", package: "swift-transformers")
+            ]
         ),
         .executableTarget(
             name: "HiveDeckPeerCLI",

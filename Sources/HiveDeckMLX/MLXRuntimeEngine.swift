@@ -9,10 +9,12 @@ import Tokenizers
 import HiveDeckCore
 import HiveDeckTelemetry
 
-public enum MLXRuntimeError: Error, LocalizedError, Sendable {
+public enum MLXRuntimeError: Error, LocalizedError, Equatable, Sendable {
     case metalUnavailable
     case modelLoadFailed(String)
     case executionFailed(String)
+    case cancelled
+    case memoryBlocked(MemoryPreflightAssessment)
 
     public var errorDescription: String? {
         switch self {
@@ -22,42 +24,93 @@ public enum MLXRuntimeError: Error, LocalizedError, Sendable {
             return "Native mlx-swift model load failed: \(msg)"
         case .executionFailed(let msg):
             return "Native mlx-swift inference failed: \(msg)"
+        case .cancelled:
+            return "Inference cancelled."
+        case .memoryBlocked(let assessment):
+            return "\(assessment.badgeText): \(assessment.reason) Switch to \(assessment.recommendedModelName)."
         }
     }
 }
 
-private actor NativeModelCache {
-    private var containers: [String: ModelContainer] = [:]
+/// Bounded 1-model cache: evicts the previous model and flushes MLX GPU cache on switch.
+public actor NativeModelCache {
+    private var activeModelID: String?
+    private var activeContainer: ModelContainer?
+    private var evictionCount: Int = 0
+
+    public init() {}
+
+    public var currentModelID: String? { activeModelID }
+    public var totalEvictions: Int { evictionCount }
+
+    public func evictAll() {
+        if activeModelID != nil {
+            evictionCount += 1
+        }
+        activeModelID = nil
+        activeContainer = nil
+        MLX.Memory.clearCache()
+    }
 
     func container(for modelID: String) async throws -> ModelContainer {
-        if let cached = containers[modelID] {
+        if activeModelID == modelID, let cached = activeContainer {
             return cached
+        }
+        // Evict prior model before allocating weights for the new model.
+        if activeModelID != nil {
+            evictionCount += 1
+            activeModelID = nil
+            activeContainer = nil
+            MLX.Memory.clearCache()
         }
         let config = ModelConfiguration(id: modelID)
         let loaded = try await #huggingFaceLoadModelContainer(configuration: config)
-        containers[modelID] = loaded
+        activeModelID = modelID
+        activeContainer = loaded
         return loaded
     }
 }
 
 /// 100% standalone native Swift Apple Silicon MLX inference engine (zero Python, zero external venv).
+/// Features pre-flight memory guardrails, bounded 1-model cache, explicit MLX memory limits,
+/// 4-bit QuantizedKVCache default, out-of-process HiveDeckWorker execution, and <250 ms cancel.
 public final class MLXRuntimeEngine: @unchecked Sendable {
     public let prefixCache: PrefixCacheTracker
     public let speculator: AdaptiveSpeculator
-    private let modelCache = NativeModelCache()
+    public let modelCache = NativeModelCache()
+    public let workerClient: HiveDeckWorkerClient
     private let lock = NSLock()
     private var lastCompositorMetrics: CompositorMetrics = CompositorMetrics()
+    private var lastTelemetrySnapshot: InferenceTelemetrySnapshot = InferenceTelemetrySnapshot()
+    private var activeTask: Task<Void, Never>?
 
     public init(
         prefixCache: PrefixCacheTracker = PrefixCacheTracker(),
-        speculator: AdaptiveSpeculator = AdaptiveSpeculator(initialDepth: 2)
+        speculator: AdaptiveSpeculator = AdaptiveSpeculator(initialDepth: 2),
+        workerClient: HiveDeckWorkerClient = HiveDeckWorkerClient()
     ) {
         self.prefixCache = prefixCache
         self.speculator = speculator
+        self.workerClient = workerClient
     }
 
     public var compositorMetrics: CompositorMetrics {
         lock.withLock { lastCompositorMetrics }
+    }
+
+    public var latestTelemetry: InferenceTelemetrySnapshot {
+        lock.withLock { lastTelemetrySnapshot }
+    }
+
+    public func preflightAssessment(
+        for modelID: String,
+        profile: HardwareMemoryProfile? = nil,
+        contextTokens: Int? = nil,
+        kvBits: Int? = 4
+    ) -> MemoryPreflightAssessment {
+        let descriptor = MLXModelDescriptor.descriptor(for: modelID)
+        let hw = profile ?? HardwareMemoryProfile.current()
+        return MemoryGuardrail.assess(model: descriptor, profile: hw, contextTokens: contextTokens, kvBits: kvBits)
     }
 
     public func checkRuntimeReadiness() async -> (ready: Bool, detail: String) {
@@ -66,30 +119,109 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
         }
         let info = MLX.GPU.deviceInfo()
         let arch = info.architecture
-        let maxRecGB = Double(info.maxRecommendedWorkingSetSize) / 1_073_741_824.0
+        let hw = HardwareMemoryProfile.current()
+        let workerStatus = workerClient.isWorkerAvailable ? "isolated worker ready" : "in-process fallback"
         return (
             true,
-            String(format: "Native mlx-swift ready on %@ (%@, %.1f GB max working set)", metalDevice.name, arch, maxRecGB)
+            String(format: "Native mlx-swift ready on %@ (%@, %.1f GB safe GPU budget, %@)", metalDevice.name, arch, hw.safeSingleMacGPUBudgetGB, workerStatus)
         )
     }
 
-    public func runInference(
+    /// Cancels any active inference immediately (cooperative + hard-terminates HiveDeckWorker in <250 ms).
+    @discardableResult
+    public func cancelActiveInference() -> Double {
+        let start = CFAbsoluteTimeGetCurrent()
+        let taskToCancel = lock.withLock { () -> Task<Void, Never>? in
+            let t = activeTask
+            activeTask = nil
+            return t
+        }
+        taskToCancel?.cancel()
+        let workerMs = workerClient.cancelActive(graceMs: 35)
+        let totalMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        return max(workerMs, totalMs)
+    }
+
+    public func runStreamingInference(
         request: InferenceRequest,
         plan: SwarmPlan,
-        telemetryCollector: UserlandTelemetryCollector? = nil
+        profile: HardwareMemoryProfile? = nil,
+        telemetryCollector: UserlandTelemetryCollector? = nil,
+        onEvent: (@Sendable (InferenceStreamEvent) -> Void)? = nil
     ) async throws -> InferenceResult {
-        guard let metalDevice = MTLCreateSystemDefaultDevice() else {
-            throw MLXRuntimeError.metalUnavailable
+        // 1. Hard pre-flight memory guardrail check before loading weights or generating tokens.
+        let pooledBudget: Double? = plan.activeNodes.count > 1
+            ? plan.activeNodes.reduce(0.0) { $0 + Double($1.memoryTotalGB) * 0.6875 }
+            : nil
+        let hw = profile ?? HardwareMemoryProfile.current(pooledSwarmBudgetGB: pooledBudget)
+        let assessment = preflightAssessment(
+            for: request.modelID,
+            profile: hw,
+            contextTokens: request.maxContextTokens,
+            kvBits: request.kvBits ?? 4
+        )
+        guard assessment.allowed else {
+            throw MLXRuntimeError.memoryBlocked(assessment)
         }
 
         let eligibleNodes = plan.activeNodes.map(\.id)
         let prefixMatch = request.enablePrefixReuse
             ? prefixCache.lookupBestMatch(for: request.prompt, eligibleNodeIDs: eligibleNodes.isEmpty ? nil : eligibleNodes)
             : PrefixMatch(nodeID: nil, matchedTokens: 0, totalTokens: prefixCache.tokenize(request.prompt).count)
-
         let coordinatorID = plan.activeNodes.first(where: { $0.computeRole == .coordinator })?.id
             ?? plan.visibleNodes.first?.id
         let routedNodeID = prefixMatch.nodeID ?? coordinatorID
+
+        // 2. Prefer out-of-process HiveDeckWorker when available for full process isolation & <250 ms hard cancel.
+        if workerClient.isWorkerAvailable {
+            var finalResult: InferenceResult?
+            let stream = workerClient.streamInference(
+                request: request,
+                memoryLimitBytes: hw.safeMemoryLimitBytes,
+                cacheLimitBytes: hw.safeCacheLimitBytes
+            )
+            for try await event in stream {
+                try Task.checkCancellation()
+                switch event {
+                case .token(_, let snap):
+                    lock.withLock { lastTelemetrySnapshot = snap }
+                    onEvent?(event)
+                case .telemetry(let snap):
+                    lock.withLock { lastTelemetrySnapshot = snap }
+                    onEvent?(event)
+                case .completed(let res):
+                    finalResult = res
+                    onEvent?(event)
+                }
+            }
+            guard let workerRes = finalResult else {
+                throw MLXRuntimeError.cancelled
+            }
+            if let routed = routedNodeID, request.enablePrefixReuse {
+                prefixCache.record(prompt: request.prompt, onNode: routed)
+            }
+            telemetryCollector?.recordInferenceMetrics(
+                decodeTokPerSec: workerRes.decodeTokPerSec,
+                prefillTokPerSec: workerRes.prefillTokPerSec,
+                kvCacheHitRate: max(workerRes.prefixCacheHitRate, prefixMatch.hitRate),
+                kvPressurePercent: min(95.0, max(8.0, workerRes.wiredVRAMPercent))
+            )
+            lock.withLock {
+                lastCompositorMetrics.prefixCacheHitRate = max(lastCompositorMetrics.prefixCacheHitRate, max(workerRes.prefixCacheHitRate, prefixMatch.hitRate))
+                if workerRes.speculativeProposed > 0 {
+                    lastCompositorMetrics.speculativeAcceptRate = workerRes.speculativeAcceptRate
+                }
+                lastCompositorMetrics.draftDepth = workerRes.draftDepthUsed
+            }
+            return workerRes
+        }
+
+        // 3. In-process fallback with explicit MLX memory limits, bounded 1-model cache, 4-bit KV, and cancellation checks.
+        guard let metalDevice = MTLCreateSystemDefaultDevice() else {
+            throw MLXRuntimeError.metalUnavailable
+        }
+        MLX.Memory.memoryLimit = hw.safeMemoryLimitBytes
+        MLX.Memory.cacheLimit = hw.safeCacheLimitBytes
 
         let container: ModelContainer
         do {
@@ -99,28 +231,59 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
         }
 
         let start = CFAbsoluteTimeGetCurrent()
-        let params = GenerateParameters(
+        let kvBits = request.kvBits ?? 4
+        var params = GenerateParameters(
             maxTokens: request.maxTokens,
             temperature: request.deterministic ? 0.0 : 0.7
         )
+        params.kvBits = kvBits
+        params.kvGroupSize = 64
+        params.quantizedKVStart = 0
+        params.maxKVSize = request.maxContextTokens
+        let genParams = params
 
         var outputChunks: [String] = []
         var promptTokens = 0
         var tokensGenerated = 0
         var prefillTPS: Double = 0
         var decodeTPS: Double = 0
+        var ttftMs: Double = 0
+        let descriptor = MLXModelDescriptor.descriptor(for: request.modelID)
 
         do {
             let stream: AsyncStream<Generation> = try await container.perform { context in
                 let userInput = UserInput(prompt: request.prompt)
                 let lmInput = try await context.processor.prepare(input: userInput)
-                return try generate(input: lmInput, parameters: params, context: context)
+                return try generate(input: lmInput, parameters: genParams, context: context)
             }
 
             for await event in stream {
+                if Task.isCancelled {
+                    MLX.Memory.clearCache()
+                    throw MLXRuntimeError.cancelled
+                }
                 switch event {
                 case .chunk(let text):
+                    if ttftMs == 0 {
+                        ttftMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+                    }
                     outputChunks.append(text)
+                    tokensGenerated += 1
+                    let wiredPct = min(100.0, (Double(MLX.Memory.activeMemory) / Double(max(1, hw.safeMemoryLimitBytes))) * 100.0)
+                    let kvMB = descriptor.estimatedKVCacheGB(contextTokens: max(promptTokens + tokensGenerated, 256), kvBits: kvBits) * 1024.0
+                    let snap = InferenceTelemetrySnapshot(
+                        decodeTokPerSec: (Double(tokensGenerated) / max(0.001, CFAbsoluteTimeGetCurrent() - start) * 10).rounded() / 10.0,
+                        prefillTokPerSec: (prefillTPS * 10).rounded() / 10.0,
+                        ttftMs: (ttftMs * 10).rounded() / 10.0,
+                        wiredVRAMPercent: (wiredPct * 10).rounded() / 10.0,
+                        kvCacheMB: (kvMB * 10).rounded() / 10.0,
+                        contextTokensUsed: promptTokens + tokensGenerated,
+                        contextTokensLimit: request.maxContextTokens,
+                        kvBits: kvBits,
+                        prefixCacheHitRate: prefixMatch.hitRate
+                    )
+                    lock.withLock { lastTelemetrySnapshot = snap }
+                    onEvent?(.token(text, snap))
                 case .info(let info):
                     promptTokens = info.promptTokenCount
                     tokensGenerated = info.generationTokenCount
@@ -130,6 +293,8 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
                     break
                 }
             }
+        } catch let err as MLXRuntimeError {
+            throw err
         } catch {
             throw MLXRuntimeError.executionFailed(error.localizedDescription)
         }
@@ -150,7 +315,9 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
 
         let specResult = speculator.verifyAndRollback(draftTokens: draftTokens, targetTokens: targetTokens)
         let cachedTokens = Int((Double(promptTokens) * prefixMatch.hitRate).rounded())
-        let kvPressure = min(95.0, max(8.0, Double(promptTokens + tokensGenerated) / 40.0))
+        let wiredPct = min(100.0, (Double(MLX.Memory.activeMemory) / Double(max(1, hw.safeMemoryLimitBytes))) * 100.0)
+        let kvMB = descriptor.estimatedKVCacheGB(contextTokens: max(promptTokens + tokensGenerated, 256), kvBits: kvBits) * 1024.0
+        let kvPressure = min(95.0, max(8.0, wiredPct))
 
         telemetryCollector?.recordInferenceMetrics(
             decodeTokPerSec: decodeTPS,
@@ -169,6 +336,9 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
             prefillTokPerSec: (prefillTPS * 100).rounded() / 100.0,
             decodeTokPerSec: (decodeTPS * 100).rounded() / 100.0,
             elapsedMs: (elapsedMs * 100).rounded() / 100.0,
+            ttftMs: (ttftMs * 10).rounded() / 10.0,
+            wiredVRAMPercent: (wiredPct * 10).rounded() / 10.0,
+            kvCacheMB: (kvMB * 10).rounded() / 10.0,
             draftDepthUsed: specResult.nextDraftDepth,
             speculativeAccepted: specResult.acceptedDraftCount,
             speculativeProposed: specResult.proposedDraftCount,
@@ -185,13 +355,27 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
             }
             lastCompositorMetrics.draftDepth = result.draftDepthUsed
         }
-
+        onEvent?(.completed(result))
         return result
+    }
+
+    public func runInference(
+        request: InferenceRequest,
+        plan: SwarmPlan,
+        telemetryCollector: UserlandTelemetryCollector? = nil
+    ) async throws -> InferenceResult {
+        try await runStreamingInference(
+            request: request,
+            plan: plan,
+            profile: nil,
+            telemetryCollector: telemetryCollector,
+            onEvent: nil
+        )
     }
 
     public func runParityGate(
         prompt: String,
-        modelID: String = "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+        modelID: String = "mlx-community/Qwen3.5-4B-MLX-4bit",
         maxTokens: Int = 32,
         plan: SwarmPlan,
         telemetryCollector: UserlandTelemetryCollector? = nil

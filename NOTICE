@@ -1,0 +1,155 @@
+HiveDeck NOTICE
+===============
+
+HiveDeck
+--------
+Copyright (c) 2026 David P. Rush
+License: MIT
+Full text: LICENSE
+
+HiveDeck contains zero Exo Labs code.
+
+Hugging Face model weights are not bundled with HiveDeck. When a user chooses
+to download a model, the weights are downloaded directly by the user from
+Hugging Face and remain subject to that model's own upstream license.
+
+Resolved SwiftPM dependencies
+-----------------------------
+The packages below are the pins recorded in Package.resolved, plus libraries
+vendored inside those checkouts and shipped as part of the build.
+
+1. EventSource 1.6.1
+   Repository: https://github.com/mattt/EventSource.git
+   License: MIT
+   Copyright: Copyright 2025 Mattt (https://mat.tt)
+   Full text: LICENSES/EventSource-LICENSE.md
+
+2. mlx-swift 0.33.1
+   Repository: https://github.com/ml-explore/mlx-swift
+   License: MIT
+   Copyright: Copyright (c) 2023 ml-explore
+   Full text: LICENSES/mlx-swift-LICENSE.txt
+
+3. mlx-swift-lm 3.33.0
+   Repository: https://github.com/ml-explore/mlx-swift-lm
+   License: MIT
+   Copyright: Copyright (c) 2024 ml-explore
+   Full text: LICENSES/mlx-swift-lm-LICENSE.txt
+
+4. swift-asn1 1.8.1
+   Repository: https://github.com/apple/swift-asn1.git
+   License: Apache-2.0
+   Copyright: Copyright 2022 The SwiftASN1 Project; source headers also say
+   Copyright (c) Apple Inc. and the SwiftASN1 project authors
+   Full text: LICENSES/swift-asn1-LICENSE.txt
+   Notice: LICENSES/swift-asn1-NOTICE.txt
+
+5. swift-collections 1.7.8
+   Repository: https://github.com/apple/swift-collections.git
+   License: Apache-2.0
+   Copyright: Copyright (c) Apple Inc. and the Swift project authors
+   Full text: LICENSES/swift-collections-LICENSE.txt
+
+6. swift-crypto 4.5.2
+   Repository: https://github.com/apple/swift-crypto.git
+   License: Apache-2.0
+   Copyright: Copyright (c) Apple Inc. and the SwiftCrypto project authors
+   Full text: LICENSES/swift-crypto-LICENSE.txt
+   Notice: LICENSES/swift-crypto-NOTICE.txt
+
+7. swift-huggingface 0.13.0
+   Repository: https://github.com/huggingface/swift-huggingface
+   License: Apache-2.0
+   Copyright: Copyright 2025 Hugging Face SAS.
+   Full text: LICENSES/swift-huggingface-LICENSE.txt
+
+8. swift-jinja 3.4.0
+   Repository: https://github.com/huggingface/swift-jinja.git
+   License: Apache-2.0
+   Copyright: Copyright 2022 Hugging Face SAS.
+   Full text: LICENSES/swift-jinja-LICENSE.txt
+
+9. swift-numerics 1.1.1
+   Repository: https://github.com/apple/swift-numerics
+   License: Apache-2.0
+   Copyright: Copyright (c) Apple Inc. and the Swift Numerics project authors
+   Full text: LICENSES/swift-numerics-LICENSE.txt
+
+10. swift-syntax 603.0.2
+    Repository: https://github.com/swiftlang/swift-syntax.git
+    License: Apache-2.0
+    Copyright: Copyright (c) Apple Inc. and the Swift project authors
+    Full text: LICENSES/swift-syntax-LICENSE.txt
+
+11. swift-transformers 1.4.0
+    Repository: https://github.com/huggingface/swift-transformers
+    License: Apache-2.0
+    Copyright: Copyright 2022 Hugging Face SAS.
+    Full text: LICENSES/swift-transformers-LICENSE.txt
+
+12. yyjson 0.13.0
+    Repository: https://github.com/ibireme/yyjson.git
+    License: MIT
+    Copyright: Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
+    Full text: LICENSES/yyjson-LICENSE.txt
+
+Vendored components inside those checkouts
+------------------------------------------
+
+13. MLX (vendored in mlx-swift Source/Cmlx/mlx)
+    License: MIT
+    Copyright: Copyright © 2023 Apple Inc.
+    Full text: LICENSES/mlx-LICENSE.txt
+
+14. mlx-c (vendored in mlx-swift Source/Cmlx/mlx-c)
+    License: MIT
+    Copyright: Copyright (c) 2023 ml-explore
+    Full text: LICENSES/mlx-c-LICENSE.txt
+
+15. {fmt} 12.1.0 (vendored in mlx-swift Source/Cmlx/fmt)
+    Repository: https://github.com/fmtlib/fmt.git
+    License: MIT, with the optional object-form exception included in the license file
+    Copyright: Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
+    Full text: LICENSES/fmt-LICENSE.txt
+
+16. JSON for Modern C++ 3.11.3 (vendored in mlx-swift Source/Cmlx/json)
+    Repository: https://github.com/nlohmann/json
+    License: MIT
+    Copyright: Copyright (c) 2013-2022 Niels Lohmann
+    Full text: LICENSES/nlohmann-json-LICENSE.MIT
+
+17. metal-cpp (vendored in mlx-swift Source/Cmlx/metal-cpp)
+    License: Apache-2.0
+    Copyright: Copyright 2020-2025 Apple Inc.
+    Full text: LICENSES/metal-cpp-LICENSE.txt
+
+18. XGrammar (vendored in mlx-swift-lm Libraries/MLXCXGrammar/xgrammar)
+    License: Apache-2.0
+    Copyright: Copyright (c) 2024 by XGrammar Contributors
+    Full text: LICENSES/xgrammar-LICENSE.txt
+    Notice: LICENSES/xgrammar-NOTICE.txt
+
+19. picojson (vendored in XGrammar 3rdparty/picojson)
+    License: BSD-2-Clause
+    Copyright: Copyright 2009-2010 Cybozu Labs, Inc.; Copyright 2011-2014 Kazuho Oku
+    Full text: LICENSES/picojson-LICENSE.txt
+    (Extracted verbatim from the license comment at the top of the vendored picojson.h,
+    because that checkout does not contain a separate picojson LICENSE file.)
+
+20. BoringSSL (vendored in swift-crypto Sources/CCryptoBoringSSL)
+    License: Apache-2.0, as stated in the vendored source headers
+    Copyright: The OpenSSL Project Authors and The BoringSSL Authors
+    The swift-crypto checkout does not include a separate BoringSSL LICENSE file.
+    The Apache License 2.0 text shipped with swift-crypto is LICENSES/swift-crypto-LICENSE.txt.
+    Additional third-party notices for swift-crypto are in LICENSES/swift-crypto-NOTICE.txt.
+
+21. Hedley (vendored in nlohmann/json thirdparty/hedley)
+    License: MIT, as declared by SPDX-License-Identifier: MIT in the vendored header
+    Copyright: SPDX-FileCopyrightText: 2013-2023 Niels Lohmann; SPDX-FileCopyrightText: 2016-2021 Evan Nemerson
+    The checkout does not include a separate Hedley LICENSE file.
+    The MIT license text shipped with nlohmann/json is LICENSES/nlohmann-json-LICENSE.MIT.
+
+22. DLPack (vendored header in XGrammar 3rdparty/dlpack)
+    Copyright: Copyright (c) 2017 by Contributors
+    The vendored dlpack.h header does not include a license file or a license identifier.
+    No license text was invented for it.

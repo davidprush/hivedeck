@@ -7,6 +7,7 @@ import HiveDeckUI
 final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate {
     var desiredSize: NSSize = NSSize(width: 1440, height: 960)
     var snapshotPath: String?
+    var retina2x: Bool = false
     var vm: SwarmViewModel?
     private var appNapToken: NSObjectProtocol?
 
@@ -39,7 +40,28 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 hosting.layoutSubtreeIfNeeded()
                 let bounds = hosting.bounds
-                if let rep = hosting.bitmapImageRepForCachingDisplay(in: bounds) {
+                if self.retina2x {
+                    let pxW = Int(bounds.width * 2)
+                    let pxH = Int(bounds.height * 2)
+                    if let rep = NSBitmapImageRep(
+                        bitmapDataPlanes: nil,
+                        pixelsWide: pxW,
+                        pixelsHigh: pxH,
+                        bitsPerSample: 8,
+                        samplesPerPixel: 4,
+                        hasAlpha: true,
+                        isPlanar: false,
+                        colorSpaceName: .deviceRGB,
+                        bytesPerRow: 0,
+                        bitsPerPixel: 0
+                    ) {
+                        rep.size = bounds.size
+                        hosting.cacheDisplay(in: bounds, to: rep)
+                        if let png = rep.representation(using: .png, properties: [:]) {
+                            try? png.write(to: URL(fileURLWithPath: outPath))
+                        }
+                    }
+                } else if let rep = hosting.bitmapImageRepForCachingDisplay(in: bounds) {
                     hosting.cacheDisplay(in: bounds, to: rep)
                     if let png = rep.representation(using: .png, properties: [:]) {
                         try? png.write(to: URL(fileURLWithPath: outPath))
@@ -86,8 +108,12 @@ struct HiveDeckApp: App {
         let fixtureLinkFallback = args.contains("--fixture-fallback")
         let fixtureOfflineDedupe = args.contains("--fixture-offline-dedupe")
         let fixtureFallbackLocalViewpoint = args.contains("--fixture-fallback-local")
+        var v2Scenario: String? = nil
+        if let idx = args.firstIndex(of: "--fixture-v2-scenario"), idx + 1 < args.count {
+            v2Scenario = args[idx + 1].lowercased()
+        }
         let useFixture = args.contains("--fixture") || args.contains("--fixture-nodes") || args.contains("--fixture-offline")
-            || fixtureLinkFallback || fixtureOfflineDedupe || fixtureFallbackLocalViewpoint
+            || fixtureLinkFallback || fixtureOfflineDedupe || fixtureFallbackLocalViewpoint || v2Scenario != nil
         let openChatDrawer = args.contains("--chat-drawer")
 
         var initialTab: HiveDeckTab = .fleet
@@ -128,11 +154,14 @@ struct HiveDeckApp: App {
             fixtureOfflineDedupe: fixtureOfflineDedupe,
             fixtureFallbackLocalViewpoint: fixtureFallbackLocalViewpoint,
             fixtureLongNames: args.contains("--fixture-long-names"),
-            fixtureNotice: args.contains("--fixture-notice")
+            fixtureNotice: args.contains("--fixture-notice"),
+            fixtureV2Scenario: v2Scenario,
+            autoStartNetworking: !useFixture
         )
         _vm = State(initialValue: model)
         appDelegate.desiredSize = NSSize(width: width, height: height)
         appDelegate.snapshotPath = snapPath
+        appDelegate.retina2x = args.contains("--retina-2x")
         appDelegate.vm = model
     }
 

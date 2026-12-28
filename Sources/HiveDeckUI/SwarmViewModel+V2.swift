@@ -1,0 +1,348 @@
+import Foundation
+import AppKit
+import HiveDeckCore
+import HiveDeckMLX
+
+extension SwarmViewModel {
+    // MARK: - Phase 1: Smart Model Advisor, Memory Guardrails & <250 ms Cancel
+
+    public var selectedModelDescriptor: MLXModelDescriptor {
+        MLXModelDescriptor.descriptor(for: plan.modelID)
+    }
+
+    public var selectedModelAssessment: MemoryPreflightAssessment {
+        assessment(for: selectedModelDescriptor)
+    }
+
+    public func assessment(for model: MLXModelDescriptor) -> MemoryPreflightAssessment {
+        MemoryGuardrail.assess(model: model, profile: hardwareMemoryProfile, contextTokens: model.recommendedContextTokens, kvBits: 4)
+    }
+
+    public func selectModel(_ model: MLXModelDescriptor) {
+        plan.modelID = model.modelID
+        plan.estimatedModelGB = model.estimatedMemoryGB
+        let check = assessment(for: model)
+        if !check.allowed {
+            inferenceErrorMessage = "\(check.badgeText): \(check.reason)"
+        } else {
+            inferenceErrorMessage = nil
+        }
+    }
+
+    public func switchToRecommendedModel() {
+        let rec = MemoryGuardrail.recommendedModel(for: hardwareMemoryProfile)
+        plan.modelID = rec.modelID
+        plan.estimatedModelGB = rec.estimatedMemoryGB
+        inferenceErrorMessage = nil
+        statusBanner = "Switched to recommended model: \(rec.displayName)"
+        appendFeed(kind: .audit, roleTag: "DOCTOR", message: "Memory guardrail switched model to \(rec.displayName) (\(String(format: "%.2f", rec.estimatedMemoryGB)) GB)")
+    }
+
+    @discardableResult
+    public func cancelInference() -> Double {
+        activeInferenceTask?.cancel()
+        activeInferenceTask = nil
+        let ms = mlxEngine.cancelActiveInference()
+        lastCancelLatencyMs = ms
+        isRunningInference = false
+        isSearchingWeb = false
+        inferenceErrorMessage = String(format: "Inference cancelled in %.0f ms.", ms)
+        appendFeed(kind: .recovery, roleTag: "DOCTOR", message: String(format: "Stop/Cancel terminated MLX worker in %.0f ms", ms))
+        return ms
+    }
+
+    // MARK: - Phase 2: Scoped Project Workspace
+
+    public func openWorkspaceFolderPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Attach Scoped Workspace"
+        panel.message = "HiveDeck accesses only files inside this folder (.git, .env, keys & .gitignore are always protected)."
+        if panel.runModal() == .OK, let url = panel.url {
+            openWorkspace(url: url, persistBookmark: true)
+        }
+    }
+
+    public func openWorkspace(url: URL, persistBookmark: Bool = true) {
+        do {
+            try workspaceManager.openWorkspace(url: url, persistBookmark: persistBookmark)
+            workspaceRootName = url.lastPathComponent
+            workspaceAccessMode = workspaceManager.accessMode
+            refreshWorkspace()
+            workspaceStatusMessage = "Workspace attached (\(workspaceAccessMode.rawValue))"
+        } catch {
+            workspaceStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func setWorkspaceAccessMode(_ mode: WorkspaceAccessMode) {
+        workspaceManager.accessMode = mode
+        workspaceAccessMode = mode
+        workspaceStatusMessage = "Mode: \(mode.rawValue)"
+    }
+
+    public func refreshWorkspace() {
+        workspaceFiles = (try? workspaceManager.listTree(maxDepth: 4, limit: 200)) ?? []
+        workspacePatches = workspaceManager.proposedPatches
+        workspaceCommands = workspaceManager.pendingCommands
+        workspacePrefixDigest = try? workspaceManager.computeProjectPrefixDigest()
+    }
+
+    public func selectWorkspaceFile(_ relativePath: String) {
+        workspaceSelectedFile = relativePath
+        workspaceSelectedFileContent = (try? workspaceManager.readFile(relativePath: relativePath, offset: 0, limit: 150)) ?? ""
+    }
+
+    public func searchWorkspace() {
+        let q = workspaceSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            workspaceSearchHits = []
+            return
+        }
+        workspaceSearchHits = (try? workspaceManager.searchText(query: q, caseSensitive: false, limit: 40)) ?? []
+    }
+
+    public func approveWorkspacePatch(id: String) {
+        do {
+            let p = try workspaceManager.approvePatch(id: id)
+            refreshWorkspace()
+            workspaceStatusMessage = "Applied patch to \(p.relativePath) (Undo snapshot saved)"
+        } catch {
+            workspaceStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func rejectWorkspacePatch(id: String) {
+        _ = try? workspaceManager.rejectPatch(id: id)
+        refreshWorkspace()
+        workspaceStatusMessage = "Patch rejected"
+    }
+
+    public func undoWorkspacePatch(id: String) {
+        do {
+            let p = try workspaceManager.undoPatch(id: id)
+            refreshWorkspace()
+            workspaceStatusMessage = "Restored \(p.relativePath) from Undo snapshot"
+        } catch {
+            workspaceStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func approveWorkspaceCommand(id: String) {
+        do {
+            let res = try workspaceManager.approveAndRunCommand(id: id)
+            refreshWorkspace()
+            workspaceStatusMessage = "Command exited (\(res.exitCode ?? -1))"
+        } catch {
+            workspaceStatusMessage = error.localizedDescription
+        }
+    }
+
+    public func rejectWorkspaceCommand(id: String) {
+        _ = try? workspaceManager.rejectCommand(id: id)
+        refreshWorkspace()
+        workspaceStatusMessage = "Command rejected"
+    }
+
+    // MARK: - Phase 2: Opt-In Local API Bridge (Loopback-Only 127.0.0.1:11435)
+
+    public func toggleLocalAPIBridge(_ enabled: Bool) {
+        apiBridgeConfig.enabled = enabled
+        if !enabled {
+            localAPIServer?.stop()
+            apiBridgeRunning = false
+            apiBridgeStatusText = "Off (loopback 127.0.0.1:\(apiBridgeConfig.port)/v1)"
+            return
+        }
+        let server = ensureAPIBridgeServer()
+        let port = apiBridgeConfig.port
+        let mcpOn = apiBridgeConfig.mcpEnabled
+        Task {
+            do {
+                let bound = try await server.start(port: port, mcpEnabled: mcpOn)
+                await MainActor.run {
+                    self.apiBridgeRunning = true
+                    self.apiBridgeStatusText = "Listening on http://127.0.0.1:\(bound)/v1" + (mcpOn ? " + /mcp" : "")
+                }
+            } catch {
+                await MainActor.run {
+                    self.apiBridgeRunning = false
+                    self.apiBridgeConfig.enabled = false
+                    self.apiBridgeStatusText = "Failed to bind 127.0.0.1:\(port): \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    public func toggleMCPServer(_ enabled: Bool) {
+        apiBridgeConfig.mcpEnabled = enabled
+        localAPIServer?.setMCPEnabled(enabled)
+        if apiBridgeRunning {
+            apiBridgeStatusText = "Listening on http://127.0.0.1:\(apiBridgeConfig.port)/v1" + (enabled ? " + /mcp" : "")
+        }
+    }
+
+    private func ensureAPIBridgeServer() -> LocalAPIBridgeServer {
+        if let existing = localAPIServer { return existing }
+        let engine = mlxEngine
+        let ws = workspaceManager
+        let webSvc = webResearchService
+        let server = LocalAPIBridgeServer(
+            modelsProvider: {
+                MLXModelDescriptor.curatedCatalog.map { OpenAIModelInfo(id: $0.modelID) }
+            },
+            completionHandler: { [weak self] input in
+                let activePlan = await MainActor.run { self?.plan ?? SwarmPlan(modelID: "mlx-community/Qwen3.8-27B-4bit", estimatedModelGB: 16.07, nodes: []) }
+                let req = InferenceRequest(prompt: input.prompt, modelID: input.model, maxTokens: input.maxTokens, deterministic: true)
+                let res = try await engine.runInference(request: req, plan: activePlan)
+                return LocalChatCompletionOutput(
+                    model: res.modelID,
+                    content: res.generatedText,
+                    promptTokens: res.promptTokens,
+                    completionTokens: res.tokensGenerated
+                )
+            },
+            mcpToolHandler: { [weak self] name, args in
+                switch name {
+                case "list_models":
+                    return MLXModelDescriptor.curatedCatalog.map { "\($0.modelID) (\($0.estimatedMemoryGB) GB, \($0.upstreamLicense))" }.joined(separator: "\n")
+                case "list_tree":
+                    let entries = try ws.listTree(maxDepth: 4, limit: 150)
+                    return entries.map(\.relativePath).joined(separator: "\n")
+                case "read_file":
+                    guard let path = args["path"] as? String else { throw WorkspaceError.fileNotFound("") }
+                    return try ws.readFile(relativePath: path)
+                case "search_text":
+                    guard let q = args["query"] as? String else { return "" }
+                    let hits = try ws.searchText(query: q)
+                    return hits.map { "\($0.relativePath):\($0.lineNumber): \($0.lineText)" }.joined(separator: "\n")
+                case "web_search":
+                    guard let q = args["query"] as? String else { return "" }
+                    let settings = await MainActor.run { self?.webSearchSettings ?? WebSearchSettings() }
+                    let cites = try await webSvc.search(query: q, settings: settings)
+                    return cites.map { "[\($0.index)] \($0.title) — \($0.url)" }.joined(separator: "\n")
+                default:
+                    return "Unknown MCP tool: \(name)"
+                }
+            }
+        )
+        localAPIServer = server
+        return server
+    }
+
+    // MARK: - Deterministic Generic Fixtures for Retina 2560x1600 Renders (Zero Private Names)
+
+    public func applyV2FixtureScenario(_ scenario: String) {
+        discoveredPeers = []
+        // Rename fixture nodes to clean generic Apple Mac names for v2.0.0 renders
+        let genericNames = ["MacBook Pro", "MacBook Air", "Mac Studio", "Mac mini"]
+        for i in plan.nodes.indices {
+            if i < genericNames.count {
+                plan.nodes[i].displayName = genericNames[i]
+                plan.nodes[i].hostAddress = "mac-\(i + 1).local"
+            }
+        }
+        hardwareMemoryProfile = HardwareMemoryProfile.simulated(physicalRAMGB: 24.0, safeWorkingSetGB: 16.5)
+        liveTelemetry = InferenceTelemetrySnapshot(
+            decodeTokPerSec: 42.6,
+            prefillTokPerSec: 388.0,
+            ttftMs: 118.0,
+            wiredVRAMPercent: 61.0,
+            kvCacheMB: 256.0,
+            contextTokensUsed: 1840,
+            contextTokensLimit: 8192,
+            kvBits: 4,
+            prefixCacheHitRate: 0.78
+        )
+
+        switch scenario {
+        case "advisor":
+            selectedTab = .models
+            // Select a 64 GB+ / Swarm model on a 24 GB Mac to demonstrate hard pre-flight memory block + Switch button
+            if let big = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen3-Coder-Next-4bit" }) {
+                selectModel(big)
+            }
+        case "workspace":
+            selectedTab = .chat
+            showWorkspacePanel = true
+            if let rec = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen3.8-27B-4bit" }) {
+                selectModel(rec)
+            }
+            workspaceRootName = "swift-mlx-demo"
+            workspaceAccessMode = .readWrite
+            workspacePrefixDigest = "a4f9c210e8b1"
+            workspaceStatusMessage = "Scoped bookmark active · .env & .git blocked"
+            workspaceFiles = [
+                WorkspaceTreeEntry(relativePath: "Package.swift", isDirectory: false, sizeBytes: 1420),
+                WorkspaceTreeEntry(relativePath: "Sources", isDirectory: true, sizeBytes: 0),
+                WorkspaceTreeEntry(relativePath: "Sources/MemoryGuard.swift", isDirectory: false, sizeBytes: 3840),
+                WorkspaceTreeEntry(relativePath: "Sources/WorkerClient.swift", isDirectory: false, sizeBytes: 5120),
+                WorkspaceTreeEntry(relativePath: "Tests/GuardTests.swift", isDirectory: false, sizeBytes: 2690)
+            ]
+            workspacePatches = [
+                ProposedPatch(
+                    relativePath: "Sources/MemoryGuard.swift",
+                    summary: "Enforce 4-bit quantized KV-cache budget before loading weights",
+                    originalContent: "let kvBits: Int? = nil\nlet safeBudgetGB = physicalGB * 0.85",
+                    proposedContent: "let kvBits: Int? = 4\nlet safeBudgetGB = min(workingSetGB, physicalGB * 0.72)",
+                    unifiedDiff: """
+                    --- a/Sources/MemoryGuard.swift
+                    +++ b/Sources/MemoryGuard.swift
+                    @@ -12,2 +12,2 @@
+                    -let kvBits: Int? = nil
+                    -let safeBudgetGB = physicalGB * 0.85
+                    +let kvBits: Int? = 4
+                    +let safeBudgetGB = min(workingSetGB, physicalGB * 0.72)
+                    """,
+                    status: .pending,
+                    hasUndoSnapshot: false
+                )
+            ]
+            workspaceCommands = [
+                PendingCommandRequest(
+                    executable: "swift",
+                    arguments: ["test", "--filter", "GuardTests"],
+                    reason: "Verify updated 4-bit KV-cache memory guardrail unit tests inside scoped workspace",
+                    status: .pendingApproval
+                )
+            ]
+            chatMessages = [
+                HiveDeckChatMessage(role: .user, content: "Review Sources/MemoryGuard.swift and tighten the 24 GB KV-cache guardrail."),
+                HiveDeckChatMessage(
+                    role: .assistant,
+                    content: "I inspected Sources/MemoryGuard.swift and prepared a unified diff enabling 4-bit QuantizedKVCache by default and capping the safe GPU budget to 72% of unified RAM. Review and click Approve (with automatic Undo snapshot) on the right.",
+                    metrics: ChatTurnMetrics(decodeTokPerSec: 42.6, prefillTokPerSec: 388.0, tokensGenerated: 44, prefixCacheHitRate: 0.78, deviceName: "Apple M4 Pro", ttftMs: 118, wiredVRAMPercent: 61, kvCacheMB: 256)
+                )
+            ]
+        case "research":
+            selectedTab = .chat
+            showWorkspacePanel = false
+            researchModeEnabled = true
+            if let gemma = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/gemma-4-26b-a4b-it-4bit" }) {
+                selectModel(gemma)
+            }
+            let cites = [
+                WebCitation(index: 1, title: "MLX Swift 0.33 Memory Limits & Wired Budget", url: "https://github.com/ml-explore/mlx-swift", domain: "github.com", snippet: "Use Memory.memoryLimit and Memory.cacheLimit to bound Apple Silicon GPU allocation."),
+                WebCitation(index: 2, title: "4-Bit Quantized KV Cache in MLX LM", url: "https://github.com/ml-explore/mlx-swift-lm", domain: "github.com", snippet: "Setting kvBits = 4 cuts KV-cache footprint by ~4x on 24 GB Apple Silicon Macs."),
+                WebCitation(index: 3, title: "Apple Metal Recommended Working Set Size", url: "https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize", domain: "developer.apple.com", snippet: "Query recommendedMaxWorkingSetSize before allocating large ML buffers.")
+            ]
+            chatMessages = [
+                HiveDeckChatMessage(role: .user, content: "How does 4-bit quantized KV cache interact with Metal recommendedMaxWorkingSetSize on a 24 GB Apple Silicon Mac?"),
+                HiveDeckChatMessage(
+                    role: .assistant,
+                    content: "On a 24 GB Apple Silicon Mac, Metal typically reports a ~16.5 GB recommendedMaxWorkingSetSize [3]. Setting MLX Memory.memoryLimit and Memory.cacheLimit within that budget prevents WindowServer stalls [1], while enabling 4-bit quantized KV cache (kvBits = 4) reduces KV-cache memory by roughly 4x so 26B–27B 4-bit models stay safely inside the 16.5 GB GPU envelope [2].",
+                    metrics: ChatTurnMetrics(decodeTokPerSec: 54.2, prefillTokPerSec: 412.0, tokensGenerated: 68, prefixCacheHitRate: 0.64, deviceName: "Apple M4 Pro", ttftMs: 96, wiredVRAMPercent: 58, kvCacheMB: 224),
+                    citations: cites
+                )
+            ]
+        case "settings":
+            selectedTab = .settings
+            apiBridgeConfig = LocalAPIBridgeConfig(enabled: false, mcpEnabled: false, port: 11435)
+            apiBridgeStatusText = "Off (loopback 127.0.0.1:11435/v1 · opt-in)"
+        default:
+            selectedTab = .fleet
+        }
+    }
+}
