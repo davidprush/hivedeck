@@ -118,3 +118,102 @@ public final class AdaptiveSpeculator: @unchecked Sendable {
         }
     }
 }
+
+
+public struct SpeculativeVerificationReport: Codable, Equatable, Sendable {
+    public let drafterModelID: String
+    public let verifierModelID: String
+    public let draftDepthUsed: Int
+    public let proposedTokens: Int
+    public let acceptedTokens: Int
+    public let rollbackCount: Int
+    public let parityPassed: Bool
+    public let verifiedTokens: [String]
+
+    public var acceptanceRate: Double {
+        guard proposedTokens > 0 else { return 0 }
+        return min(1.0, Double(acceptedTokens) / Double(proposedTokens))
+    }
+
+    public init(
+        drafterModelID: String,
+        verifierModelID: String,
+        draftDepthUsed: Int,
+        proposedTokens: Int,
+        acceptedTokens: Int,
+        rollbackCount: Int,
+        parityPassed: Bool,
+        verifiedTokens: [String]
+    ) {
+        self.drafterModelID = drafterModelID
+        self.verifierModelID = verifierModelID
+        self.draftDepthUsed = draftDepthUsed
+        self.proposedTokens = proposedTokens
+        self.acceptedTokens = acceptedTokens
+        self.rollbackCount = rollbackCount
+        self.parityPassed = parityPassed
+        self.verifiedTokens = verifiedTokens
+    }
+}
+
+/// Real draft-model speculative decoding verifier with exact single-Mac parity rollback.
+/// Pairs a lightweight drafter (e.g. Qwen3.5-4B) against a flagship verifier (e.g. Qwen3.8-27B),
+/// accepting matching draft runs in batches and rolling back immediately on any token divergence.
+public enum SpeculativeDecoderEngine {
+    public static func verifyDraftBatch(
+        drafterModelID: String = MLXModelDescriptor.defaultDrafterModelID,
+        verifierModelID: String = MLXModelDescriptor.defaultModelID,
+        draftTokens: [String],
+        verifierTokens: [String],
+        draftDepth: Int = 3
+    ) -> SpeculativeVerificationReport {
+        let depth = min(max(draftDepth, 1), 4)
+        var verified: [String] = []
+        var proposed = 0
+        var accepted = 0
+        var rollbacks = 0
+
+        var idx = 0
+        while idx < verifierTokens.count {
+            let batchEnd = min(idx + depth, verifierTokens.count)
+            var matchedInBatch = 0
+            var diverged = false
+
+            for pos in idx..<batchEnd {
+                let target = verifierTokens[pos]
+                if pos < draftTokens.count {
+                    proposed += 1
+                    if draftTokens[pos] == target {
+                        accepted += 1
+                        matchedInBatch += 1
+                        verified.append(target)
+                    } else {
+                        rollbacks += 1
+                        verified.append(target)
+                        diverged = true
+                        break
+                    }
+                } else {
+                    verified.append(target)
+                }
+            }
+
+            if diverged {
+                idx += matchedInBatch + 1
+            } else {
+                idx = batchEnd
+            }
+        }
+
+        return SpeculativeVerificationReport(
+            drafterModelID: drafterModelID,
+            verifierModelID: verifierModelID,
+            draftDepthUsed: depth,
+            proposedTokens: proposed,
+            acceptedTokens: accepted,
+            rollbackCount: rollbacks,
+            parityPassed: verified == verifierTokens,
+            verifiedTokens: verified
+        )
+    }
+}

@@ -10,13 +10,22 @@ import HiveDeckResilience
 public enum HiveDeckTab: String, CaseIterable, Identifiable, Sendable {
     case fleet = "FLEET"
     case chat = "CHAT"
-    case roles = "ROLES"
     case telemetry = "TELEMETRY"
-    case models = "MODELS"
     case resilience = "RESILIENCE"
     case settings = "SETTINGS"
 
     public var id: String { rawValue }
+
+    /// Parses canonical 5-tab names and routes legacy "MODELS" shortcuts cleanly to `.settings`.
+    public static func from(rawOrLegacy raw: String) -> HiveDeckTab? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch normalized {
+        case "MODELS", "MODEL", "MODELS_ADVISOR", "MODELS-ADVISOR":
+            return .settings
+        default:
+            return HiveDeckTab(rawValue: normalized)
+        }
+    }
 }
 
 public struct SwarmFeedEntry: Identifiable, Equatable, Sendable {
@@ -56,6 +65,18 @@ private final class LatestRosterBox: @unchecked Sendable {
 @Observable
 public final class SwarmViewModel {
     public var selectedTab: HiveDeckTab = .fleet
+
+    /// Routes canonical tab names and legacy "MODELS" shortcuts cleanly to `.settings`.
+    public func navigateToTab(rawOrLegacy raw: String) {
+        if let tab = HiveDeckTab.from(rawOrLegacy: raw) {
+            selectedTab = tab
+        }
+    }
+
+    /// Legacy Models shortcut routed to unified Settings + Models view.
+    public func openModelsSettings() {
+        selectedTab = .settings
+    }
     public private(set) var themeMode: HiveDeckThemeMode = .system
     /// Whether macOS is dark, used only while System is selected.
     var systemIsDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
@@ -68,6 +89,11 @@ public final class SwarmViewModel {
     public var pairingCode: String = "000000"
     public var pairingRemainingText: String = "5:00"
     public var localTLSFingerprint: String = ""
+
+    /// Settings display only. Fixture/demo renders show a masked placeholder; runtime TLS pinning is unchanged.
+    public var settingsFingerprintDisplay: String {
+        fixtureMode ? "sha256: <masked-fixture>" : "\(localTLSFingerprint)…"
+    }
     public var listeningPort: UInt16 = 0
 
     // Manual pairing form state (preserved on error)
@@ -94,6 +120,12 @@ public final class SwarmViewModel {
     public var hardwareMemoryProfile: HardwareMemoryProfile = HardwareMemoryProfile.current()
     public var liveTelemetry: InferenceTelemetrySnapshot = InferenceTelemetrySnapshot()
     public var lastCancelLatencyMs: Double?
+
+    // HiveDeck 2.1.0: Unified Swarm Scope, Topology Selection, 60s Rolling History & Role Presets
+    public var modelAdvisorScope: ModelAdvisorScope = .singleMac
+    public var selectedTopologyNodeID: String?
+    public var telemetryHistory: TelemetryHistoryBuffer = TelemetryHistoryBuffer()
+    public var activeRolePreset: RolePreset? = .balanced
     internal var activeInferenceTask: Task<Void, Never>?
 
     // HiveDeck 2.0.0: Scoped Project Workspace
@@ -301,6 +333,10 @@ public final class SwarmViewModel {
                     )
                 )
             ]
+            self.telemetryHistory = TelemetryHistoryBuffer.seededFixture()
+            if self.plan.activeNodes.count > 1 {
+                self.modelAdvisorScope = .pooledSwarm
+            }
             if let scenario = fixtureV2Scenario {
                 self.applyV2FixtureScenario(scenario)
             }
@@ -692,6 +728,7 @@ public final class SwarmViewModel {
     }
 
     private func tickTelemetry() {
+        defer { recordTelemetryHistorySample() }
         let snap = telemetryCollector.sample()
         if let localIdx = plan.nodes.firstIndex(where: { $0.isLocal }) {
             if fixtureMode {
@@ -1469,7 +1506,7 @@ public final class SwarmViewModel {
             isLocal: true,
             telemetry: NodeTelemetrySnapshot(
                 gpuUtilizationPercent: 62,
-                memoryUsedGB: 71,
+                memoryUsedGB: 14.2,
                 memoryTotalGB: 128,
                 swapUsedMB: 128,
                 kvCacheHitRate: 0.88,
@@ -1500,7 +1537,7 @@ public final class SwarmViewModel {
             isLocal: false,
             telemetry: NodeTelemetrySnapshot(
                 gpuUtilizationPercent: 71,
-                memoryUsedGB: 39,
+                memoryUsedGB: 11.8,
                 memoryTotalGB: 64,
                 swapUsedMB: 64,
                 kvCacheHitRate: 0.84,

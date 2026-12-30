@@ -1,88 +1,115 @@
 import Foundation
 
-public enum ModelHardwareTier: String, Codable, CaseIterable, Equatable, Sendable {
-    case compact16GB = "16 GB+"
+public enum ModelAdvisorTier: String, Codable, CaseIterable, Equatable, Sendable {
+    case compact16GB = "16 GB+ Macs"
     case sweetSpot24GB = "24 GB Sweet Spot"
     case swarm64GB = "64 GB+ / Multi-Mac Swarm"
 
     public var subtitle: String {
         switch self {
         case .compact16GB:
-            return "Fast everyday & coding models for 16 GB+ Apple Silicon Macs"
+            return "Fast single-Mac local models & speculative drafters"
         case .sweetSpot24GB:
-            return "16.5 GB safe GPU budget · 4-bit quantized KV cache default"
+            return "Live Metal safe GPU budget · adaptive 8-bit → 4-bit KV cache"
         case .swarm64GB:
-            return "64 GB+ single Mac or 3×24 GB pooled swarm (~49.5 GB)"
+            return "Pooled multi-Mac swarm or 64 GB+ unified RAM · hard-blocked solo on 24 GB"
         }
     }
 }
 
-public struct MLXModelDescriptor: Identifiable, Codable, Equatable, Sendable {
+public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
     public var id: String { modelID }
     public let modelID: String
     public let displayName: String
     public let quantization: String
     public let estimatedMemoryGB: Double
-    public let supportsSpeculativeDraft: Bool
-    public let tier: ModelHardwareTier
+    public let tier: ModelAdvisorTier
     public let tagline: String
+    public let bestFor: String
+    public let roleTag: String
+    public let estimatedTokPerSecSingle: String
+    public let estimatedTokPerSecSwarm: String?
     public let upstreamLicense: String
-    public let licenseURL: String
+    public let isCustomLicense: Bool
     public let recommendedContextTokens: Int
-    /// Estimated KV-cache bytes per token with 4-bit quantized KV cache.
-    public let kvBytesPerToken4Bit: Int
-    /// Estimated KV-cache bytes per token with FP16 KV cache.
-    public let kvBytesPerTokenFP16: Int
+    public let maxContextTokens: Int
+    public let isRecommended24GB: Bool
+    public let isMoE: Bool
+    public let kvBytesPerTokenFP16: Double
+    public let defaultDrafterID: String?
 
     public init(
         modelID: String,
         displayName: String,
         quantization: String,
         estimatedMemoryGB: Double,
-        supportsSpeculativeDraft: Bool = true,
-        tier: ModelHardwareTier = .compact16GB,
+        tier: ModelAdvisorTier = .compact16GB,
         tagline: String = "",
-        upstreamLicense: String = "Apache-2.0 (Hugging Face)",
-        licenseURL: String = "https://huggingface.co",
+        bestFor: String = "",
+        roleTag: String = "",
+        estimatedTokPerSecSingle: String = "30–50 tok/s",
+        estimatedTokPerSecSwarm: String? = nil,
+        upstreamLicense: String = "Apache-2.0",
+        isCustomLicense: Bool = false,
         recommendedContextTokens: Int = 8192,
-        kvBytesPerToken4Bit: Int = 32_768,
-        kvBytesPerTokenFP16: Int = 131_072
+        maxContextTokens: Int = 32768,
+        isRecommended24GB: Bool = false,
+        isMoE: Bool = false,
+        kvBytesPerTokenFP16: Double = 65536,
+        defaultDrafterID: String? = nil
     ) {
         self.modelID = modelID
         self.displayName = displayName
         self.quantization = quantization
         self.estimatedMemoryGB = estimatedMemoryGB
-        self.supportsSpeculativeDraft = supportsSpeculativeDraft
         self.tier = tier
         self.tagline = tagline
+        self.bestFor = bestFor.isEmpty ? tagline : bestFor
+        self.roleTag = roleTag
+        self.estimatedTokPerSecSingle = estimatedTokPerSecSingle
+        self.estimatedTokPerSecSwarm = estimatedTokPerSecSwarm
         self.upstreamLicense = upstreamLicense
-        self.licenseURL = licenseURL
+        self.isCustomLicense = isCustomLicense
         self.recommendedContextTokens = recommendedContextTokens
-        self.kvBytesPerToken4Bit = kvBytesPerToken4Bit
+        self.maxContextTokens = maxContextTokens
+        self.isRecommended24GB = isRecommended24GB
+        self.isMoE = isMoE
         self.kvBytesPerTokenFP16 = kvBytesPerTokenFP16
+        self.defaultDrafterID = defaultDrafterID
     }
 
+    /// Estimated KV-cache footprint in GB for a given context length and KV quantization (nil = FP16, 8 = 8-bit, 4 = 4-bit).
     public func estimatedKVCacheGB(contextTokens: Int, kvBits: Int? = 4) -> Double {
-        let clampedTokens = max(512, contextTokens)
-        let bytesPerTok = (kvBits == 4) ? kvBytesPerToken4Bit : kvBytesPerTokenFP16
-        return Double(clampedTokens * bytesPerTok) / 1_073_741_824.0
+        let bits = Double(kvBits ?? 16)
+        let ratio = max(0.25, bits / 16.0)
+        let bytes = Double(max(contextTokens, 512)) * kvBytesPerTokenFP16 * ratio
+        return bytes / 1_073_741_824.0
     }
 
-    /// Curated Late-2026 MLX Model Catalog with upstream licenses and KV-cache sizing.
+    public var contextCeilingLabel: String {
+        "\(maxContextTokens / 1024)K ctx"
+    }
+
+    public static let defaultModelID = "mlx-community/Qwen3.8-27B-4bit"
+    public static let defaultDrafterModelID = "mlx-community/Qwen3.5-4B-MLX-4bit"
+
+    /// Curated Dec 2026 Apple Silicon MLX Model Catalog with verified Hugging Face IDs and upstream licenses.
     public static let curatedCatalog: [MLXModelDescriptor] = [
-        // 16 GB+
+        // 16 GB+ Macs
         MLXModelDescriptor(
             modelID: "mlx-community/Qwen3.5-4B-MLX-4bit",
             displayName: "Qwen3.5 4B · 4-bit",
             quantization: "4-bit",
             estimatedMemoryGB: 3.06,
             tier: .compact16GB,
-            tagline: "Ultra-fast local assistant & draft speculator",
+            tagline: "Ultra-fast speculative drafter & instant local triage",
+            bestFor: "Speculative Drafter, instant triage & low-power battery use",
+            roleTag: "Draft & Fast",
+            estimatedTokPerSecSingle: "115–150 tok/s",
             upstreamLicense: "Apache-2.0",
-            licenseURL: "https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit",
             recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 16_384,
-            kvBytesPerTokenFP16: 65_536
+            maxContextTokens: 32768,
+            kvBytesPerTokenFP16: 36864
         ),
         MLXModelDescriptor(
             modelID: "mlx-community/Qwen3.5-9B-MLX-4bit",
@@ -90,113 +117,167 @@ public struct MLXModelDescriptor: Identifiable, Codable, Equatable, Sendable {
             quantization: "4-bit",
             estimatedMemoryGB: 5.98,
             tier: .compact16GB,
-            tagline: "Balanced 16 GB general & reasoning model",
+            tagline: "Balanced 16 GB daily driver for coding & summaries",
+            bestFor: "Everyday coding, summaries & fast local chat on 16 GB Macs",
+            roleTag: "Balanced 16 GB",
+            estimatedTokPerSecSingle: "75–105 tok/s",
             upstreamLicense: "Apache-2.0",
-            licenseURL: "https://huggingface.co/mlx-community/Qwen3.5-9B-MLX-4bit",
             recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 24_576,
-            kvBytesPerTokenFP16: 98_304
+            maxContextTokens: 32768,
+            kvBytesPerTokenFP16: 49152
         ),
         MLXModelDescriptor(
             modelID: "mlx-community/Qwen2.5-Coder-14B-Instruct-4bit",
-            displayName: "Qwen2.5 Coder 14B · 4-bit",
+            displayName: "Qwen2.5-Coder 14B · 4-bit",
             quantization: "4-bit",
             estimatedMemoryGB: 8.32,
             tier: .compact16GB,
-            tagline: "Dedicated code editing & patch review (16 GB+)",
+            tagline: "Dedicated Swift/Python coding model for 16 GB+ Macs",
+            bestFor: "Focused single-file refactoring & Swift/Python coding",
+            roleTag: "16 GB Coder",
+            estimatedTokPerSecSingle: "48–68 tok/s",
             upstreamLicense: "Apache-2.0",
-            licenseURL: "https://huggingface.co/mlx-community/Qwen2.5-Coder-14B-Instruct-4bit",
             recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 28_672,
-            kvBytesPerTokenFP16: 114_688
+            maxContextTokens: 32768,
+            kvBytesPerTokenFP16: 65536
         ),
-        // 24 GB Sweet Spot (16.5 GB safe GPU budget)
+
+        // 24 GB Sweet Spot
         MLXModelDescriptor(
             modelID: "mlx-community/Qwen3.8-27B-4bit",
             displayName: "Qwen3.8 27B · 4-bit",
             quantization: "4-bit",
             estimatedMemoryGB: 16.07,
             tier: .sweetSpot24GB,
-            tagline: "Recommended overall · flagship 24 GB sweet spot",
+            tagline: "Recommended overall — flagship dense 24 GB reasoning & coding",
+            bestFor: "Overall Reasoning, Coding & Vision — #1 dense 24 GB sweet spot",
+            roleTag: "Flagship 24 GB",
+            estimatedTokPerSecSingle: "22–34 tok/s",
+            estimatedTokPerSecSwarm: "48 tok/s",
             upstreamLicense: "Apache-2.0",
-            licenseURL: "https://huggingface.co/mlx-community/Qwen3.8-27B-4bit",
             recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 32_768,
-            kvBytesPerTokenFP16: 131_072
-        ),
-        MLXModelDescriptor(
-            modelID: "mlx-community/gemma-4-26b-a4b-it-4bit",
-            displayName: "Gemma 4 26B-A4B · 4-bit",
-            quantization: "4-bit MoE",
-            estimatedMemoryGB: 15.37,
-            tier: .sweetSpot24GB,
-            tagline: "Fast MoE for RAG, long docs & web research",
-            upstreamLicense: "Gemma Terms of Use",
-            licenseURL: "https://huggingface.co/mlx-community/gemma-4-26b-a4b-it-4bit",
-            recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 28_672,
-            kvBytesPerTokenFP16: 114_688
+            maxContextTokens: 32768,
+            isRecommended24GB: true,
+            kvBytesPerTokenFP16: 81920,
+            defaultDrafterID: "mlx-community/Qwen3.5-4B-MLX-4bit"
         ),
         MLXModelDescriptor(
             modelID: "mlx-community/gpt-oss-20b-MXFP4-Q8",
             displayName: "gpt-oss 20B · MXFP4-Q8",
-            quantization: "MXFP4-Q8 MoE",
+            quantization: "MXFP4-Q8",
             estimatedMemoryGB: 12.10,
             tier: .sweetSpot24GB,
-            tagline: "Fast MoE for reasoning, tools & structured patches",
+            tagline: "Fast MoE for structured tool calling & directory diff patches",
+            bestFor: "Structured Tool Calling, directory diff edits & fast reasoning MoE",
+            roleTag: "Tools & Patches",
+            estimatedTokPerSecSingle: "55–75 tok/s",
             upstreamLicense: "Apache-2.0",
-            licenseURL: "https://huggingface.co/mlx-community/gpt-oss-20b-MXFP4-Q8",
             recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 24_576,
-            kvBytesPerTokenFP16: 98_304
+            maxContextTokens: 32768,
+            isMoE: true,
+            kvBytesPerTokenFP16: 57344
+        ),
+        MLXModelDescriptor(
+            modelID: "mlx-community/gemma-4-26b-a4b-it-4bit",
+            displayName: "Gemma 4 26B-A4B · 4-bit",
+            quantization: "4-bit",
+            estimatedMemoryGB: 15.37,
+            tier: .sweetSpot24GB,
+            tagline: "Fast 4B-active MoE for long-document RAG & web research",
+            bestFor: "Long-Document RAG & Web Research (4B active MoE)",
+            roleTag: "RAG & Research",
+            estimatedTokPerSecSingle: "60–85 tok/s",
+            upstreamLicense: "Gemma Terms",
+            isCustomLicense: true,
+            recommendedContextTokens: 16384,
+            maxContextTokens: 65536,
+            isMoE: true,
+            kvBytesPerTokenFP16: 65536
         ),
         MLXModelDescriptor(
             modelID: "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit",
-            displayName: "Qwen3 Coder 30B-A3B · 4-bit",
-            quantization: "4-bit MoE",
+            displayName: "Qwen3-Coder 30B-A3B · 4-bit",
+            quantization: "4-bit",
             estimatedMemoryGB: 17.20,
             tier: .sweetSpot24GB,
-            tagline: "Tight 24 GB w/ 4-bit KV · ideal on 32 GB+",
+            tagline: "Tight 24 GB w/ 4-bit KV · ideal on 32 GB+ or 2-Mac Swarm",
+            bestFor: "Repository-scale coding MoE (3B active params)",
+            roleTag: "Tight 24 GB / 32 GB+",
+            estimatedTokPerSecSingle: "65–90 tok/s",
             upstreamLicense: "Apache-2.0",
-            licenseURL: "https://huggingface.co/mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit",
             recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 28_672,
-            kvBytesPerTokenFP16: 114_688
+            maxContextTokens: 65536,
+            isMoE: true,
+            kvBytesPerTokenFP16: 65536
         ),
-        // 64 GB+ / Multi-Mac Swarm (3x24 GB ~49.5 GB pooled)
+
+        // 64 GB+ / Multi-Mac Swarm
+        MLXModelDescriptor(
+            modelID: "mlx-community/Qwen4-35B-A3B-OptiQ-4bit",
+            displayName: "Qwen4 35B-A3B · OptiQ 4-bit",
+            quantization: "OptiQ 4-bit",
+            estimatedMemoryGB: 19.80,
+            tier: .swarm64GB,
+            tagline: "Ultra-fast Dec 2026 MoE Vision + Reasoning across 2–3 Macs",
+            bestFor: "Ultra-Fast Multi-Mac Swarm Daily Driver (3B active MoE)",
+            roleTag: "NEW Dec 2026",
+            estimatedTokPerSecSingle: "70–95 tok/s (Swarm)",
+            estimatedTokPerSecSwarm: "70–95 tok/s",
+            upstreamLicense: "Apache-2.0",
+            recommendedContextTokens: 16384,
+            maxContextTokens: 65536,
+            isMoE: true,
+            kvBytesPerTokenFP16: 73728,
+            defaultDrafterID: "mlx-community/Qwen3.5-4B-MLX-4bit"
+        ),
+        MLXModelDescriptor(
+            modelID: "nightmedia/Qwen3-Coder-Next-mxfp4-mlx",
+            displayName: "Qwen3 Coder Next · MXFP4",
+            quantization: "MXFP4",
+            estimatedMemoryGB: 44.86,
+            tier: .swarm64GB,
+            tagline: "Flagship full-repo refactoring & architecture across 3×24 GB Swarm",
+            bestFor: "Full-Repo Refactoring & Architecture across 3×24 GB Swarm",
+            roleTag: "Flagship Swarm Coder",
+            estimatedTokPerSecSingle: "28–42 tok/s (Swarm)",
+            estimatedTokPerSecSwarm: "28–42 tok/s",
+            upstreamLicense: "Apache-2.0",
+            recommendedContextTokens: 16384,
+            maxContextTokens: 65536,
+            isMoE: true,
+            kvBytesPerTokenFP16: 98304,
+            defaultDrafterID: "mlx-community/Qwen3.5-4B-MLX-4bit"
+        ),
         MLXModelDescriptor(
             modelID: "mlx-community/Llama-3.3-70B-Instruct-4bit",
             displayName: "Llama 3.3 70B · 4-bit",
             quantization: "4-bit",
             estimatedMemoryGB: 39.71,
             tier: .swarm64GB,
-            tagline: "High-capacity 70B · requires 64 GB+ or Multi-Mac Swarm",
+            tagline: "Dense 70B reasoning model for 64 GB+ Macs or 3-Mac Swarm",
+            bestFor: "Deep long-form synthesis & enterprise reasoning across 3-Mac Swarm",
+            roleTag: "70B Swarm",
+            estimatedTokPerSecSingle: "20–32 tok/s (Swarm)",
+            estimatedTokPerSecSwarm: "20–32 tok/s",
             upstreamLicense: "Llama 3.3 Community License",
-            licenseURL: "https://huggingface.co/mlx-community/Llama-3.3-70B-Instruct-4bit",
+            isCustomLicense: true,
             recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 49_152,
-            kvBytesPerTokenFP16: 196_608
+            maxContextTokens: 65536,
+            kvBytesPerTokenFP16: 131072
         ),
-        MLXModelDescriptor(
-            modelID: "mlx-community/Qwen3-Coder-Next-4bit",
-            displayName: "Qwen3 Coder Next · 4-bit",
-            quantization: "4-bit",
-            estimatedMemoryGB: 44.86,
-            tier: .swarm64GB,
-            tagline: "Flagship coder · requires 64 GB+ or 3×24 GB Swarm",
-            upstreamLicense: "Apache-2.0",
-            licenseURL: "https://huggingface.co/mlx-community/Qwen3-Coder-Next-4bit",
-            recommendedContextTokens: 8192,
-            kvBytesPerToken4Bit: 49_152,
-            kvBytesPerTokenFP16: 196_608
-        )
     ]
 
+    /// Legacy alias retained for source compatibility.
     public static let defaultCatalog: [MLXModelDescriptor] = curatedCatalog
 
     public static func descriptor(for modelID: String) -> MLXModelDescriptor {
-        if let found = curatedCatalog.first(where: { $0.modelID == modelID }) {
-            return found
+        if let exact = curatedCatalog.first(where: { $0.modelID == modelID }) {
+            return exact
+        }
+        // Map legacy Qwen3-Coder-Next-4bit ID smoothly to verified nightmedia/Qwen3-Coder-Next-mxfp4-mlx
+        if modelID == "mlx-community/Qwen3-Coder-Next-4bit",
+           let verified = curatedCatalog.first(where: { $0.modelID == "nightmedia/Qwen3-Coder-Next-mxfp4-mlx" }) {
+            return verified
         }
         return MLXModelDescriptor(
             modelID: modelID,
@@ -205,7 +286,10 @@ public struct MLXModelDescriptor: Identifiable, Codable, Equatable, Sendable {
             estimatedMemoryGB: 4.0,
             tier: .compact16GB,
             tagline: "Custom Hugging Face MLX model",
-            upstreamLicense: "Verify upstream Hugging Face license"
+            bestFor: "Custom Hugging Face MLX model",
+            roleTag: "Custom",
+            upstreamLicense: "Verify upstream Hugging Face license",
+            isCustomLicense: true
         )
     }
 }
@@ -280,22 +364,28 @@ public struct InferenceRequest: Codable, Equatable, Sendable {
     public var deterministic: Bool
     public var enablePrefixReuse: Bool
     public var enableSpeculativeDraft: Bool
-    /// Default 4-bit QuantizedKVCache to protect Apple Silicon unified memory.
+    /// Explicit KV quantization override (nil = Adaptive 8-bit -> 4-bit controller).
     public var kvBits: Int?
     public var maxContextTokens: Int
     /// Optional workspace prefix digest for persistent prompt/KV prefix caching.
     public var projectPrefixDigest: String?
+    /// Optional speculative drafter model ID (e.g. mlx-community/Qwen3.5-4B-MLX-4bit).
+    public var drafterModelID: String?
+    /// Adaptive 8-bit -> 4-bit KV stepping toggle.
+    public var adaptiveKVEnabled: Bool
 
     public init(
         prompt: String,
-        modelID: String = "mlx-community/Qwen3.8-27B-4bit",
+        modelID: String = MLXModelDescriptor.defaultModelID,
         maxTokens: Int = 256,
         deterministic: Bool = true,
         enablePrefixReuse: Bool = true,
         enableSpeculativeDraft: Bool = true,
-        kvBits: Int? = 4,
+        kvBits: Int? = nil,
         maxContextTokens: Int = 8192,
-        projectPrefixDigest: String? = nil
+        projectPrefixDigest: String? = nil,
+        drafterModelID: String? = nil,
+        adaptiveKVEnabled: Bool = true
     ) {
         self.prompt = prompt
         self.modelID = modelID
@@ -306,6 +396,8 @@ public struct InferenceRequest: Codable, Equatable, Sendable {
         self.kvBits = kvBits
         self.maxContextTokens = maxContextTokens
         self.projectPrefixDigest = projectPrefixDigest
+        self.drafterModelID = drafterModelID
+        self.adaptiveKVEnabled = adaptiveKVEnabled
     }
 }
 
@@ -322,13 +414,20 @@ public struct InferenceResult: Codable, Equatable, Sendable {
     public let ttftMs: Double
     public let wiredVRAMPercent: Double
     public let kvCacheMB: Double
+    public let kvBitsUsed: Int
     public let draftDepthUsed: Int
     public let speculativeAccepted: Int
     public let speculativeProposed: Int
     public let rollbackCount: Int
+    public let verifierForwardPasses: Int
+    public let trimmedCacheTokens: Int
     public let deviceName: String
     public let routedNodeID: String?
     public let usedRealMLX: Bool
+
+    public var prefixCacheHit: Bool { cachedPrefixTokens > 0 }
+    public var reusedPrefixTokens: Int { cachedPrefixTokens }
+    public var acceptanceRate: Double { speculativeAcceptRate }
 
     public var prefixCacheHitRate: Double {
         guard promptTokens > 0 else { return 0 }
@@ -353,10 +452,13 @@ public struct InferenceResult: Codable, Equatable, Sendable {
         ttftMs: Double = 0,
         wiredVRAMPercent: Double = 0,
         kvCacheMB: Double = 0,
+        kvBitsUsed: Int = 4,
         draftDepthUsed: Int,
         speculativeAccepted: Int,
         speculativeProposed: Int,
         rollbackCount: Int,
+        verifierForwardPasses: Int = 0,
+        trimmedCacheTokens: Int = 0,
         deviceName: String,
         routedNodeID: String?,
         usedRealMLX: Bool
@@ -373,10 +475,13 @@ public struct InferenceResult: Codable, Equatable, Sendable {
         self.ttftMs = ttftMs
         self.wiredVRAMPercent = wiredVRAMPercent
         self.kvCacheMB = kvCacheMB
+        self.kvBitsUsed = kvBitsUsed
         self.draftDepthUsed = draftDepthUsed
         self.speculativeAccepted = speculativeAccepted
         self.speculativeProposed = speculativeProposed
         self.rollbackCount = rollbackCount
+        self.verifierForwardPasses = verifierForwardPasses
+        self.trimmedCacheTokens = trimmedCacheTokens
         self.deviceName = deviceName
         self.routedNodeID = routedNodeID
         self.usedRealMLX = usedRealMLX

@@ -119,7 +119,7 @@ struct HiveDeckApp: App {
         var initialTab: HiveDeckTab = .fleet
         if let idx = args.firstIndex(of: "--tab"), idx + 1 < args.count {
             let raw = args[idx + 1].uppercased()
-            if let parsed = HiveDeckTab(rawValue: raw) {
+            if let parsed = HiveDeckTab.from(rawOrLegacy: raw) {
                 initialTab = parsed
             }
         }

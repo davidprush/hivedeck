@@ -47,7 +47,7 @@ public struct HiveDeckRootView: View {
             HStack(spacing: 0) {
                 Group {
                     switch vm.selectedTab {
-                    case .fleet, .roles:
+                    case .fleet:
                         fleetDashboard(p: p)
                             .padding(.horizontal, 12)
                             .padding(.vertical, p.isNative && windowWidth < 1020 ? 4 : 6)
@@ -60,21 +60,16 @@ public struct HiveDeckRootView: View {
                         telemetryFullView(p: p)
                             .padding(12)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    case .models:
-                        ScrollView {
-                            ModelsInferenceTabView(vm: vm)
-                                .padding(12)
-                        }
                     case .resilience:
                         ScrollView {
                             ResilienceTabView(vm: vm)
                                 .padding(12)
                         }
                     case .settings:
-                        ScrollView {
-                            SettingsTabView(vm: vm)
-                                .padding(12)
-                        }
+                        SettingsTabView(vm: vm)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, p.isNative && windowWidth < 1020 ? 4 : 6)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -172,45 +167,52 @@ public struct HiveDeckRootView: View {
 
     private func headerBar(p: HiveDeckPalette) -> some View {
         ViewThatFits(in: .horizontal) {
-            // Wide single-row header (>= ~1120 px)
-            HStack(spacing: 14) {
-                if p.isNative { appIcon(size: 34) }
-                VStack(alignment: .leading, spacing: 1) {
-                    if !p.isNative {
-                        HStack(spacing: 5) {
-                            Circle().fill(p.green).frame(width: 6, height: 6)
-                            Text("HIVEDECK · LIVE")
-                                .font(.system(size: 9, weight: .bold, design: p.mono))
-                                .tracking(p.tracking(1.0))
-                                .foregroundStyle(p.green)
+            // Wide single-row header (>= 1120 px): balanced 3-slot centered layout so the 5-tab bar sits dead-center under "HiveDeck".
+            ZStack {
+                HStack(spacing: 14) {
+                    HStack(spacing: 10) {
+                        if p.isNative { appIcon(size: 34) }
+                        VStack(alignment: .leading, spacing: 1) {
+                            if !p.isNative {
+                                HStack(spacing: 5) {
+                                    Circle().fill(p.green).frame(width: 6, height: 6)
+                                    Text("HIVEDECK · LIVE")
+                                        .font(.system(size: 9, weight: .bold, design: p.mono))
+                                        .tracking(p.tracking(1.0))
+                                        .foregroundStyle(p.green)
+                                }
+                            }
+                            Text("HiveDeck")
+                                .font(.system(size: 19, weight: .bold))
+                                .foregroundStyle(p.textPrimary)
+                            Text("MLX swarm control · native SwiftUI · standalone")
+                                .font(.system(size: 10, design: p.mono))
+                                .foregroundStyle(p.textMuted)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    Text("HiveDeck")
-                        .font(.system(size: 19, weight: .bold))
-                        .foregroundStyle(p.textPrimary)
-                    Text("MLX swarm control · native SwiftUI · standalone")
-                        .font(.system(size: 10, design: p.mono))
-                        .foregroundStyle(p.textMuted)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
+                    .frame(minWidth: 250, alignment: .leading)
 
-                Spacer(minLength: 10)
-                navTabsRow(p: p, compact: false)
-                Spacer(minLength: 10)
+                    Spacer(minLength: 360)
 
-                HStack(spacing: 12) {
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(p.label("SWARM · \(vm.plan.visibleNodes.count) MAC\(vm.plan.visibleNodes.count == 1 ? "" : "S")"))
-                            .font(.system(size: 9.5, weight: .bold, design: p.mono))
-                            .foregroundStyle(p.textSecondary)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text(vm.plan.offlineNodes.isEmpty ? "\(vm.plan.activeNodes.count) active · \(vm.plan.standbyNodes.count) standby" : "\(vm.plan.activeNodes.count) active · \(vm.plan.offlineNodes.count) offline")
-                            .font(.system(size: 10, design: p.mono))
-                            .foregroundStyle(p.textMuted)
-                            .fixedSize(horizontal: true, vertical: false)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(p.label("SWARM · \(vm.plan.visibleNodes.count) MAC\(vm.plan.visibleNodes.count == 1 ? "" : "S")"))
+                                .font(.system(size: 9.5, weight: .bold, design: p.mono))
+                                .foregroundStyle(p.textSecondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text(vm.plan.offlineNodes.isEmpty ? "\(vm.plan.activeNodes.count) active · \(vm.plan.standbyNodes.count) standby" : "\(vm.plan.activeNodes.count) active · \(vm.plan.offlineNodes.count) offline")
+                                .font(.system(size: 10, design: p.mono))
+                                .foregroundStyle(p.textMuted)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                     }
+                    .frame(minWidth: 250, alignment: .trailing)
                 }
+
+                navTabsRow(p: p, compact: false)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
@@ -611,12 +613,14 @@ public struct HiveDeckRootView: View {
                 // Band 1: Swarm Macs — takes its proportional share; cards stretch to fill it.
                 MonoSectionHeader(
                     "SWARM MACS · TWO-LAYER ROLE ASSIGNMENT",
-                    subtitle: isNarrowWidth || (sideScroll && cardsInView < count) ? nil : "Discovered over Bonjour · any Apple Silicon Mac · role changes apply on next request",
+                    subtitle: isNarrowWidth || (sideScroll && cardsInView < count) || (!isNarrowWidth && count > 1) ? nil : "Discovered over Bonjour · any Apple Silicon Mac · role changes apply on next request",
                     palette: p
                 )
                 .overlay(alignment: .trailing) {
                     if sideScroll && cardsInView < count {
                         macStepper(visible, inView: cardsInView, p: p)
+                    } else if !isNarrowWidth && count > 1 {
+                        rolePresetsPill(p: p)
                     }
                 }
 
@@ -823,15 +827,30 @@ public struct HiveDeckRootView: View {
         }
     }
 
-    private func telemetryFullView(p: HiveDeckPalette) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            MonoSectionHeader("PURE-USERLAND METAL / IOKIT / MACH TELEMETRY", subtitle: "Zero sudo · zero powermetrics · 1 Hz signed /swarm/status", palette: p)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 240, maximum: 380), spacing: 12)], spacing: 12) {
-                ForEach(vm.plan.visibleNodes) { node in
-                    MiniTelemetryHUDCard(node: node, palette: p)
+    private func rolePresetsPill(p: HiveDeckPalette) -> some View {
+        HStack(spacing: 4) {
+            Text("PRESETS")
+                .font(.system(size: 8.5, weight: .bold, design: p.mono))
+                .foregroundStyle(p.textMuted)
+                .padding(.trailing, 2)
+            ForEach(RolePreset.allCases) { preset in
+                let active = vm.activeRolePreset == preset
+                Button(preset.rawValue) {
+                    vm.applyRolePreset(preset)
                 }
+                .font(.system(size: 9.5, weight: active ? .bold : .medium, design: p.mono))
+                .foregroundStyle(active ? Color.white : p.textSecondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(active ? p.blue : p.surface, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(active ? p.blue : p.border, lineWidth: p.hairline))
+                .buttonStyle(.plain)
             }
         }
+    }
+
+    private func telemetryFullView(p: HiveDeckPalette) -> some View {
+        TelemetryTopologyView(vm: vm)
     }
 }
 

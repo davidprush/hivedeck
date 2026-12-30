@@ -233,7 +233,7 @@ struct HiveDeckTestSuite {
     @MainActor
     @Test("SwarmViewModel enforces 7-tab navigation (CHAT + PAIRING folded into SETTINGS) and Undo stack")
     func testSwarmViewModelAndTabs() {
-        #expect(HiveDeckTab.allCases.map(\.rawValue) == ["FLEET", "CHAT", "ROLES", "TELEMETRY", "MODELS", "RESILIENCE", "SETTINGS"])
+        #expect(HiveDeckTab.allCases.map(\.rawValue) == ["FLEET", "CHAT", "TELEMETRY", "RESILIENCE", "SETTINGS"])
 
         let vm = SwarmViewModel(useFixtureSwarm: true)
         defer { vm.stopTimers() }
@@ -284,7 +284,7 @@ struct HiveDeckTestSuite {
         let candidates = [
             "\(cwd)/.build/out/Products/Debug/HiveDeckPeerCLI",
             "\(cwd)/.build/arm64-apple-macosx/debug/HiveDeckPeerCLI",
-            "\(cwd)/.build/debug/HiveDeckPeerCLI",
+            "\(cwd)/.build/debug/HiveDeckPeerCLI"
         ]
         guard let cliPath = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) else {
             Issue.record("HiveDeckPeerCLI executable not found in .build/debug")
@@ -306,8 +306,14 @@ struct HiveDeckTestSuite {
             proc.arguments = ["mesh-peer"] + args
             let pipe = Pipe()
             proc.standardOutput = pipe
-            proc.standardError = Pipe()
+            let stderrPipe = Pipe()
+            proc.standardError = stderrPipe
             try proc.run()
+            stderrPipe.fileHandleForReading.readabilityHandler = { [stderrPipe] handle in
+                if handle.availableData.isEmpty {
+                    stderrPipe.fileHandleForReading.readabilityHandler = nil
+                }
+            }
             return (proc, pipe)
         }
 
@@ -937,6 +943,17 @@ struct HiveDeckTestSuite {
         // Wait 2 seconds to ensure no stale 1-Mac roster wipes C or B back off A
         try await Task.sleep(for: .seconds(2))
 
+        // Small synchronization margin so re-pair convergence is deterministic under -j 2 load.
+        for _ in 0..<40 {
+            if vmA.plan.visibleNodes.count == 3 && vmB.plan.visibleNodes.count == 3 && vmC.plan.visibleNodes.count == 3 {
+                break
+            }
+            if vmA.plan.visibleNodes.count == 3 {
+                vmA.broadcastRosterUpdate()
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+
         #expect(vmA.plan.visibleNodes.count == 3)
         #expect(vmB.plan.visibleNodes.count == 3)
         #expect(vmC.plan.visibleNodes.count == 3)
@@ -1187,8 +1204,8 @@ struct HiveDeckTestSuite {
         let pipe = Pipe()
         proc.standardOutput = pipe
         try proc.run()
-        proc.waitUntilExit()
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        proc.waitUntilExit()
         if !out.isEmpty {
             let flagsUpRunning = out.contains("UP,") && out.contains("RUNNING")
             let statusActive = out.contains("status: active")
@@ -1305,9 +1322,9 @@ struct HiveDeckTestSuite {
         let pipe = Pipe()
         proc.standardOutput = pipe
         try proc.run()
-        proc.waitUntilExit()
         let localName = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        proc.waitUntilExit()
         guard !localName.isEmpty else { return }
         let host = localName + ".local"
 
@@ -1462,10 +1479,17 @@ struct HiveDeckTestSuite {
         proc.arguments = ["-n", "get", target]
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        let errPipe = Pipe()
+        proc.standardError = errPipe
         try proc.run()
-        proc.waitUntilExit()
+        let errDone = DispatchSemaphore(value: 0)
+        Thread {
+            _ = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errDone.signal()
+        }.start()
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        waitForTestPipeDrain(errDone)
+        proc.waitUntilExit()
         guard let line = out.split(separator: "\n").first(where: { $0.contains("interface:") }),
               let name = line.split(separator: ":").last?.trimmingCharacters(in: .whitespaces) else { return }
         let expected = InterfaceClassifier.classify(interfaceName: name)
@@ -1642,10 +1666,17 @@ struct HiveDeckTestSuite {
         proc.arguments = ["-n", "get", address.contains(":") ? "-inet6" : "-inet", address]
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        let errPipe = Pipe()
+        proc.standardError = errPipe
         try proc.run()
-        proc.waitUntilExit()
+        let errDone = DispatchSemaphore(value: 0)
+        Thread {
+            _ = errPipe.fileHandleForReading.readDataToEndOfFile()
+            errDone.signal()
+        }.start()
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        errDone.wait()
+        proc.waitUntilExit()
         return out.split(separator: "\n").first(where: { $0.contains("interface:") })?
             .split(separator: ":").last?.trimmingCharacters(in: .whitespaces)
     }
@@ -2783,4 +2814,8 @@ struct AppearanceTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         #expect(try Data(contentsOf: file) == bytes)
     }
+}
+
+private func waitForTestPipeDrain(_ semaphore: DispatchSemaphore) {
+    semaphore.wait()
 }

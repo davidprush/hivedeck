@@ -150,6 +150,16 @@ Vendored components inside those checkouts
     The MIT license text shipped with nlohmann/json is LICENSES/nlohmann-json-LICENSE.MIT.
 
 22. DLPack (vendored header in XGrammar 3rdparty/dlpack)
+    License: Apache-2.0
     Copyright: Copyright (c) 2017 by Contributors
-    The vendored dlpack.h header does not include a license file or a license identifier.
-    No license text was invented for it.
+    Full text: LICENSES/dlpack-LICENSE.txt
+
+23. PocketFFT (vendored in mlx-swift Source/Cmlx/mlx/3rdparty/pocketfft.h)
+    License: BSD-3-Clause
+    Copyright: Copyright (C) 2010-2018 Max-Planck-Society
+    Full text: LICENSES/pocketfft-LICENSE.txt
+
+24. gguf-tools (vendored in mlx-swift)
+    License: MIT
+    Copyright: Copyright (c) 2022 Georgi Gerganov
+    Full text: LICENSES/gguf-tools-LICENSE.txt

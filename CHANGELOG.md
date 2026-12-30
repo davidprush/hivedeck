@@ -1,61 +1,31 @@
 # Changelog
 
-All notable changes to HiveDeck are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to HiveDeck are documented in this file.
 
-HiveDeck is at version 2.0.0, build 200. The app does not store the development pass number.
-
-## [2.0.0] - 2026-12-28
-
-HiveDeck 2.0.0, build 200.
-
+## [2.2.0] - 2026-12-28 (Build 217)
 ### Added
-
-- Memory guardrails and a smart MLX model advisor on the Models tab, which recommends models that fit the safe GPU budget and blocks models that exceed it.
-- Isolated `HiveDeckWorker` process for MLX generation, so a cancel returns quickly.
-- Scoped project workspace with inline diff approval, an undo snapshot, and sandboxed commands that run only after explicit approval. `.git`, `.env`, and key files stay protected.
-- Cited web research, with DuckDuckGo Lite by default and optional Brave Search or a self-hosted SearXNG endpoint.
-- Opt-in OpenAI-compatible local API and MCP bridge, off by default and bound to loopback only.
-- MIT `LICENSE`, `NOTICE`, and upstream license texts bundled in `HiveDeck.app`.
-
-## [1.0.0 ec15e60d] - 2026-12-24
-
-Prerelease, built from commit `ec15e60d` of the development repository. It is still marked 1.0.0, build 2, so tell it from the first build 2 by the SHA-256 of the DMG.
-
-### Added
-
-- System is the default look and follows macOS light or dark, with new Dark and Light looks. Dark, Light, HUDdy and HUDdy Slate can be chosen in Settings, Appearance.
-
-### Changed
-
-- In Dark and Light, small windows show the GPU cards, the topology and the event feed without scrolling, also beside the chat drawer and with more than four Macs.
-- Release binaries carry no local build paths.
+- Proportional Live Swarm Topology in `Telemetry` with labeled Thunderbolt RDMA, Ethernet, Wi-Fi TLS Pinned, and Quorum Ring links across desktop, compact, and vertical window sizes.
+- Unified viewport-locked `Settings` + `Models` control surface combining single-Mac and 3-Mac swarm live memory budgets, adaptive KV cache policy, 6-digit TLS-pinned pairing, verified out-of-process MLX prompt runner, and the Dec 2026 verified MLX model catalog.
+- Adopted Unified Native macOS README Standard v2 (`README.md`, `GROK_CONTEXT.md`, `CONTRIBUTING.md`, 6 curated Light/Dark Retina screenshots).
 
 ### Fixed
+- Wrapped narrow Telemetry summary strip so controls never clip at minimum window width.
+- Masked fixture TLS fingerprints (`sha256: <masked-fixture>`) in demo captures.
 
-- Fleet bands no longer overlap in short windows, and text is no longer cut off in small windows.
-
-## [1.0.0 build 2] - 2026-12-23
-
-Prerelease, built from the Pass 20 source.
-
+## [2.1.0] - 2026-12-28 (Builds 210–215)
 ### Added
+- Dead-center 5-tab glass bar (merging Roles into Fleet).
+- Live graphical Telemetry topology with 60-second rolling Swarm Decode, Pooled VRAM, and Inter-Mac RTT charts.
+- Unified Single-Mac and 3-Mac Swarm Models fit analyzer.
+- In-loop speculative decoding, live `RotatingKVCache` prefix reuse, and unified production KV cache configuration.
 
-- Native Swift and SwiftUI app that links Apple Silicon Macs into an MLX compute swarm, with seven tabs: Fleet, Chat, Roles, Telemetry, Models, Resilience and Settings, in the Slate and HUDdy themes.
-- In-app pairing with a 6-digit TLS-pinned code, over Bonjour discovery or a manual host/IP fallback. New members receive the signed cluster roster, so every member sees the whole swarm.
-- Two-layer roles: MLX compute roles (Coordinator, Sharded Worker, Draft / Speculator, Standby) and resilience roles (Owner, Doctor, Witness), with preview, confirm and undo.
-- Saved fleet state restored on launch, offline cards with auto-reconnect, and Reassign Roles for an offline Mac.
-- Shared MLX chat as a tab, a drawer on every tab, and a pop-out window.
-- Pure-userland GPU, memory and thermal telemetry, the Parity Gate, the Doctor health audit and a simulated worker drop.
-- `HiveDeckPeerCLI`, a command-line helper for driving peers in tests.
-- Standalone `HiveDeck.dmg` with the bundled MLX Metal library and the app icon.
+## [2.0.0] - 2026-12-27 (Build 200)
+### Added
+- Isolated out-of-process `HiveDeckWorker` with strict memory and swap guardrails.
+- Scoped project workspace access with secret-file exclusions and diff inspection.
+- Fenced web research (DuckDuckGo Lite, Brave Search API, SearXNG) and opt-in loopback-only OpenAI/MCP bridge (`127.0.0.1:11435`).
+- Complete `LICENSE`, `NOTICE`, and 22 upstream `LICENSES/` bundled in `HiveDeck.app`.
 
-### Changed
-
-- Link labels (Thunderbolt, Ethernet, Wi-Fi, Local, Unknown) follow the current route or the interface a connection arrived on, without guessing from the subnet.
-- When a link drops, HiveDeck tries other paths, preferring Thunderbolt over Ethernet over Wi-Fi.
-- The same-Mac test connects to this Mac's own network address, and `LOCAL` is shown only after a recent loopback connection to that peer.
-- Repeated offline notices in the event feed and banner are shown once.
-
-[1.0.0 ec15e60d]: https://github.com/davidprush/hivedeck/releases/tag/v1.0.0-ec15e60d
-[1.0.0 build 2]: https://github.com/davidprush/hivedeck/releases/tag/v1.0.0-build.2
-[2.0.0]: https://github.com/davidprush/hivedeck/releases/tag/v2.0.0
+## [1.0.0] - 2026-12-24
+### Added
+- Initial native macOS SwiftUI MLX swarm app with System Light/Dark default and optional HUDdy / HUDdy Slate themes.

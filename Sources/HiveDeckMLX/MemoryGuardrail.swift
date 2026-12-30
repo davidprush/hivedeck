@@ -1,11 +1,17 @@
 import Foundation
 import Metal
 import Darwin
+import HiveDeckCore
 
 public enum MemoryPressureLevel: String, Codable, Equatable, Sendable {
     case normal = "NORMAL"
     case warn = "WARN"
     case critical = "CRITICAL"
+}
+
+public enum ModelAdvisorScope: String, Codable, CaseIterable, Equatable, Sendable {
+    case singleMac = "Single Mac"
+    case pooledSwarm = "Swarm"
 }
 
 public struct HardwareMemoryProfile: Codable, Equatable, Sendable {
@@ -21,13 +27,13 @@ public struct HardwareMemoryProfile: Codable, Equatable, Sendable {
     public var availableMemoryGB: Double { Double(availableMemoryBytes) / 1_073_741_824.0 }
     public var swapUsedGB: Double { Double(swapUsedBytes) / 1_073_741_824.0 }
 
-    /// Safe single-Mac GPU working-set budget in GB.
-    /// Reserves headroom for macOS WindowServer, Metal buffers, and active swap pressure.
+    /// Single source of truth for safe single-Mac GPU working-set budget in GB.
+    /// Derived from MTLDevice.recommendedMaxWorkingSetSize capped at 72% of unified RAM,
+    /// minus live swap & macOS memory-pressure headroom penalties.
     public var safeSingleMacGPUBudgetGB: Double {
         let rawMax = recommendedMaxWorkingSetGB > 0
             ? recommendedMaxWorkingSetGB
-            : physicalRAMGB * 0.6875
-        // Anchor 24 GB Macs cleanly to 16.5 GB sweet spot when hardware reports ~16.5-17.2 GB.
+            : physicalRAMGB * 0.72
         let capped = min(rawMax, physicalRAMGB * 0.72)
         let swapPenalty = max(0.0, swapUsedGB - 2.0) * 0.5
         let pressurePenalty: Double
@@ -39,11 +45,35 @@ public struct HardwareMemoryProfile: Codable, Equatable, Sendable {
         return max(2.0, ((capped - swapPenalty - pressurePenalty) * 100).rounded() / 100.0)
     }
 
+    /// Effective GPU budget for a given advisor scope.
+    public func budgetGB(for scope: ModelAdvisorScope) -> Double {
+        switch scope {
+        case .singleMac:
+            return safeSingleMacGPUBudgetGB
+        case .pooledSwarm:
+            if let pooled = pooledSwarmBudgetGB, pooled > safeSingleMacGPUBudgetGB {
+                return pooled
+            }
+            return safeSingleMacGPUBudgetGB
+        }
+    }
+
     public var effectiveBudgetGB: Double {
         if let pooled = pooledSwarmBudgetGB, pooled > safeSingleMacGPUBudgetGB {
             return pooled
         }
         return safeSingleMacGPUBudgetGB
+    }
+
+    public func withPooledSwarmBudget(_ pooledGB: Double?) -> HardwareMemoryProfile {
+        HardwareMemoryProfile(
+            physicalRAMBytes: physicalRAMBytes,
+            recommendedMaxWorkingSetBytes: recommendedMaxWorkingSetBytes,
+            availableMemoryBytes: availableMemoryBytes,
+            swapUsedBytes: swapUsedBytes,
+            memoryPressure: memoryPressure,
+            pooledSwarmBudgetGB: pooledGB
+        )
     }
 
     public var safeMemoryLimitBytes: Int {
@@ -80,7 +110,7 @@ public struct HardwareMemoryProfile: Codable, Equatable, Sendable {
         pooledSwarmBudgetGB: Double? = nil
     ) -> HardwareMemoryProfile {
         let phys = UInt64(physicalRAMGB * 1_073_741_824.0)
-        let workingGB = safeWorkingSetGB ?? (physicalRAMGB == 24.0 ? 16.5 : physicalRAMGB * 0.6875)
+        let workingGB = safeWorkingSetGB ?? ((physicalRAMGB * 0.72 * 100).rounded() / 100.0)
         let working = UInt64(workingGB * 1_073_741_824.0)
         let avail = UInt64(max(2.0, workingGB) * 1_073_741_824.0)
         let swap = UInt64(max(0.0, swapUsedGB) * 1_073_741_824.0)
@@ -94,17 +124,17 @@ public struct HardwareMemoryProfile: Codable, Equatable, Sendable {
         )
     }
 
+    /// Reads pure-userland Apple Silicon memory telemetry via Metal + Mach + sysctl (zero sudo).
     public static func current(pooledSwarmBudgetGB: Double? = nil) -> HardwareMemoryProfile {
-        let phys = ProcessInfo.processInfo.physicalMemory
-        let metalRec = MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize
-            ?? UInt64(Double(phys) * 0.6875)
+        let physical = ProcessInfo.processInfo.physicalMemory
+        let metalWorking = UInt64(MTLCreateSystemDefaultDevice()?.recommendedMaxWorkingSetSize ?? UInt64(Double(physical) * 0.72))
+        let available = readAvailableMemoryBytes(fallback: metalWorking)
         let swapUsed = readSwapUsedBytes()
-        let avail = readAvailableMemoryBytes(fallback: metalRec)
-        let pressure = readMemoryPressure(swapUsedBytes: swapUsed, physicalRAMBytes: phys)
+        let pressure = readMemoryPressure(swapUsedBytes: swapUsed, physicalRAMBytes: physical)
         return HardwareMemoryProfile(
-            physicalRAMBytes: phys,
-            recommendedMaxWorkingSetBytes: metalRec,
-            availableMemoryBytes: avail > 0 ? avail : metalRec,
+            physicalRAMBytes: physical,
+            recommendedMaxWorkingSetBytes: metalWorking,
+            availableMemoryBytes: available,
             swapUsedBytes: swapUsed,
             memoryPressure: pressure,
             pooledSwarmBudgetGB: pooledSwarmBudgetGB
@@ -113,8 +143,8 @@ public struct HardwareMemoryProfile: Codable, Equatable, Sendable {
 
     private static func readAvailableMemoryBytes(fallback: UInt64) -> UInt64 {
         var vmStats = vm_statistics64()
-        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
-        let kr = withUnsafeMutablePointer(to: &vmStats) { ptr in
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let kr = withUnsafeMutablePointer(to: &vmStats) { ptr -> kern_return_t in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
                 host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
             }
@@ -151,6 +181,7 @@ public struct HardwareMemoryProfile: Codable, Equatable, Sendable {
 public enum ModelFitStatus: String, Codable, Equatable, Sendable {
     case recommended = "Recommended"
     case fits = "Fits"
+    case optimalSwarm = "Optimal Swarm"
     case tight = "Tight · 4-bit KV"
     case blockedExceedsMemory = "Exceeds Memory — Blocked"
     case requiresSwarm64GB = "Requires Swarm / 64 GB+"
@@ -171,6 +202,7 @@ public struct MemoryPreflightAssessment: Codable, Equatable, Sendable {
     public let estimatedKVCacheGB: Double
     public let totalRequiredGB: Double
     public let headroomGB: Double
+    public let kvBitsSelected: Int
     public let reason: String
     public let recommendedModelID: String
     public let recommendedModelName: String
@@ -186,6 +218,7 @@ public struct MemoryPreflightAssessment: Codable, Equatable, Sendable {
         estimatedKVCacheGB: Double,
         totalRequiredGB: Double,
         headroomGB: Double,
+        kvBitsSelected: Int = 4,
         reason: String,
         recommendedModelID: String,
         recommendedModelName: String
@@ -200,6 +233,7 @@ public struct MemoryPreflightAssessment: Codable, Equatable, Sendable {
         self.estimatedKVCacheGB = estimatedKVCacheGB
         self.totalRequiredGB = totalRequiredGB
         self.headroomGB = headroomGB
+        self.kvBitsSelected = kvBitsSelected
         self.reason = reason
         self.recommendedModelID = recommendedModelID
         self.recommendedModelName = recommendedModelName
@@ -207,13 +241,34 @@ public struct MemoryPreflightAssessment: Codable, Equatable, Sendable {
 }
 
 public enum MemoryGuardrail {
-    public static func recommendedModel(for profile: HardwareMemoryProfile) -> MLXModelDescriptor {
-        let budget = profile.effectiveBudgetGB
-        if budget >= 46.0, let flagship = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen3-Coder-Next-4bit" }) {
+    /// Computes the live pooled GPU safe working-set budget across active online swarm nodes.
+    public static func pooledSwarmBudgetGB(for nodes: [SwarmNode], localSingleMacBudgetGB: Double? = nil) -> Double {
+        let active = nodes.filter { $0.lifecycleState == .active && $0.computeRole.isActiveCompute }
+        guard !active.isEmpty else {
+            return localSingleMacBudgetGB ?? 0.0
+        }
+        let sum = active.reduce(0.0) { acc, node in
+            if node.isLocal, let localBudget = localSingleMacBudgetGB {
+                return acc + localBudget
+            }
+            let nodeSwapGB = node.telemetry.swapUsedMB / 1024.0
+            let swapPenalty = max(0.0, nodeSwapGB - 2.0) * 0.5
+            let safe = max(2.0, node.memoryTotalGB * 0.72 - swapPenalty)
+            return acc + safe
+        }
+        return (sum * 100).rounded() / 100.0
+    }
+
+    public static func recommendedModel(
+        for profile: HardwareMemoryProfile,
+        scope: ModelAdvisorScope = .pooledSwarm
+    ) -> MLXModelDescriptor {
+        let budget = profile.budgetGB(for: scope)
+        if budget >= 46.0, let flagship = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "nightmedia/Qwen3-Coder-Next-mxfp4-mlx" }) {
             return flagship
         }
-        if budget >= 20.0, let coder30 = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit" }) {
-            return coder30
+        if budget >= 21.0, let qwen4 = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen4-35B-A3B-OptiQ-4bit" }) {
+            return qwen4
         }
         if budget >= 16.0, let qwen27 = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen3.8-27B-4bit" }) {
             return qwen27
@@ -230,15 +285,26 @@ public enum MemoryGuardrail {
     public static func assess(
         model: MLXModelDescriptor,
         profile: HardwareMemoryProfile,
+        scope: ModelAdvisorScope? = nil,
         contextTokens: Int? = nil,
-        kvBits: Int? = 4
+        kvBits: Int? = nil
     ) -> MemoryPreflightAssessment {
+        let resolvedScope: ModelAdvisorScope = scope ?? (profile.pooledSwarmBudgetGB != nil ? .pooledSwarm : .singleMac)
         let ctx = contextTokens ?? model.recommendedContextTokens
-        let kvGB = (model.estimatedKVCacheGB(contextTokens: ctx, kvBits: kvBits) * 100).rounded() / 100.0
+        let budgetGB = profile.budgetGB(for: resolvedScope)
+        let kvDecision = AdaptiveKVController.select(
+            model: model,
+            profile: profile,
+            scope: resolvedScope,
+            contextTokens: ctx,
+            overrideBits: kvBits
+        )
+        let activeKVBits = kvDecision.kvBits
+        let kvGB = (model.estimatedKVCacheGB(contextTokens: ctx, kvBits: activeKVBits) * 100).rounded() / 100.0
         let totalGB = ((model.estimatedMemoryGB + kvGB) * 100).rounded() / 100.0
-        let budgetGB = profile.effectiveBudgetGB
         let headroomGB = ((budgetGB - totalGB) * 100).rounded() / 100.0
-        let rec = recommendedModel(for: profile)
+        let rec = recommendedModel(for: profile, scope: resolvedScope)
+        let isSwarmPoolActive = resolvedScope == .pooledSwarm && (profile.pooledSwarmBudgetGB ?? 0) > profile.safeSingleMacGPUBudgetGB
 
         // Critical memory pressure blocks anything above compact 4B.
         if profile.memoryPressure == .critical && totalGB > 4.0 {
@@ -253,13 +319,14 @@ public enum MemoryGuardrail {
                 estimatedKVCacheGB: kvGB,
                 totalRequiredGB: totalGB,
                 headroomGB: headroomGB,
+                kvBitsSelected: activeKVBits,
                 reason: String(format: "macOS memory pressure is CRITICAL (swap %.1f GB). Blocked %.2f GB load to prevent system freeze.", profile.swapUsedGB, totalGB),
                 recommendedModelID: rec.modelID,
                 recommendedModelName: rec.displayName
             )
         }
 
-        // Hard-block 64 GB+ / Swarm tier models when budget is below required footprint.
+        // Hard-block 64 GB+ / Swarm tier models when active scope budget is below required footprint.
         if model.tier == .swarm64GB && totalGB > budgetGB {
             return MemoryPreflightAssessment(
                 modelID: model.modelID,
@@ -272,6 +339,7 @@ public enum MemoryGuardrail {
                 estimatedKVCacheGB: kvGB,
                 totalRequiredGB: totalGB,
                 headroomGB: headroomGB,
+                kvBitsSelected: activeKVBits,
                 reason: String(format: "Needs %.2f GB (%.2f GB weights + %.2f GB KV) vs %.2f GB safe GPU budget. Requires a 64 GB+ Mac or Multi-Mac Swarm.", totalGB, model.estimatedMemoryGB, kvGB, budgetGB),
                 recommendedModelID: rec.modelID,
                 recommendedModelName: rec.displayName
@@ -279,56 +347,81 @@ public enum MemoryGuardrail {
         }
 
         // Tight allowance on 24 GB Mac for 4-bit quantized KV models like Qwen3-Coder-30B-A3B (17.20 GB) when pressure is normal.
-        let tightAllowanceGB = (kvBits == 4 && profile.memoryPressure == .normal && profile.physicalRAMGB >= 24.0) ? 1.15 : 0.0
+        let tightAllowanceGB = (activeKVBits == 4 && profile.memoryPressure == .normal && profile.physicalRAMGB >= 24.0) ? 1.15 : 0.0
         if totalGB > budgetGB + tightAllowanceGB {
             return MemoryPreflightAssessment(
                 modelID: model.modelID,
                 allowed: false,
                 status: .blockedExceedsMemory,
                 badgeText: ModelFitStatus.blockedExceedsMemory.rawValue,
-                secondaryBadge: model.estimatedMemoryGB >= 30.0 ? "Requires Swarm / 64 GB+" : nil,
+                secondaryBadge: model.estimatedMemoryGB >= 19.0 ? "Requires Swarm / 64 GB+" : nil,
                 safeGPUBudgetGB: budgetGB,
                 estimatedWeightsGB: model.estimatedMemoryGB,
                 estimatedKVCacheGB: kvGB,
                 totalRequiredGB: totalGB,
                 headroomGB: headroomGB,
-                reason: String(format: "Needs %.2f GB (%.2f GB weights + %.2f GB KV) which exceeds the %.2f GB safe GPU budget.", totalGB, model.estimatedMemoryGB, kvGB, budgetGB),
+                kvBitsSelected: activeKVBits,
+                reason: String(format: "Needs %.2f GB (%.2f GB weights + %.2f GB KV) vs %.2f GB safe GPU budget.", totalGB, model.estimatedMemoryGB, kvGB, budgetGB),
                 recommendedModelID: rec.modelID,
                 recommendedModelName: rec.displayName
             )
         }
 
-        if totalGB > budgetGB {
+        // Unlocked Swarm-tier model when pooled budget covers it!
+        if model.tier == .swarm64GB && isSwarmPoolActive && totalGB <= budgetGB {
+            return MemoryPreflightAssessment(
+                modelID: model.modelID,
+                allowed: true,
+                status: .optimalSwarm,
+                badgeText: "Optimal Swarm",
+                secondaryBadge: String(format: "%.1f GB Headroom", max(0, headroomGB)),
+                safeGPUBudgetGB: budgetGB,
+                estimatedWeightsGB: model.estimatedMemoryGB,
+                estimatedKVCacheGB: kvGB,
+                totalRequiredGB: totalGB,
+                headroomGB: headroomGB,
+                kvBitsSelected: activeKVBits,
+                reason: String(format: "Unlocked across pooled swarm (%.2f GB total vs %.1f GB pooled budget).", totalGB, budgetGB),
+                recommendedModelID: rec.modelID,
+                recommendedModelName: rec.displayName
+            )
+        }
+
+        let isRec = (model.modelID == rec.modelID) || (model.isRecommended24GB && profile.physicalRAMGB >= 23.0 && profile.physicalRAMGB <= 36.0 && !isSwarmPoolActive)
+        if headroomGB < 0.75 && !isRec {
             return MemoryPreflightAssessment(
                 modelID: model.modelID,
                 allowed: true,
                 status: .tight,
                 badgeText: ModelFitStatus.tight.rawValue,
-                secondaryBadge: "Ideal on 32 GB+",
+                secondaryBadge: "4-bit KV Required",
                 safeGPUBudgetGB: budgetGB,
                 estimatedWeightsGB: model.estimatedMemoryGB,
                 estimatedKVCacheGB: kvGB,
                 totalRequiredGB: totalGB,
                 headroomGB: headroomGB,
-                reason: String(format: "Tight fit on %.0f GB Mac (%.2f GB w/ 4-bit KV). Close heavy GPU apps or use 32 GB+.", profile.physicalRAMGB, totalGB),
+                kvBitsSelected: activeKVBits,
+                reason: String(format: "Fits tightly at %.2f GB vs %.1f GB safe GPU budget with %d-bit quantized KV cache.", totalGB, budgetGB, activeKVBits),
                 recommendedModelID: rec.modelID,
                 recommendedModelName: rec.displayName
             )
         }
 
-        let isRec = (model.modelID == rec.modelID)
+        let status: ModelFitStatus = isRec ? .recommended : .fits
+        let badge = isRec ? "Recommended Overall" : (isSwarmPoolActive ? "Fits Swarm" : "Optimal Single-Mac")
         return MemoryPreflightAssessment(
             modelID: model.modelID,
             allowed: true,
-            status: isRec ? .recommended : .fits,
-            badgeText: isRec ? ModelFitStatus.recommended.rawValue : ModelFitStatus.fits.rawValue,
-            secondaryBadge: kvBits == 4 ? "4-bit KV" : "FP16 KV",
+            status: status,
+            badgeText: badge,
+            secondaryBadge: kvDecision.badgeLabel,
             safeGPUBudgetGB: budgetGB,
             estimatedWeightsGB: model.estimatedMemoryGB,
             estimatedKVCacheGB: kvGB,
             totalRequiredGB: totalGB,
             headroomGB: headroomGB,
-            reason: String(format: "Fits safely: %.2f GB required of %.2f GB safe GPU budget (%.2f GB headroom).", totalGB, budgetGB, headroomGB),
+            kvBitsSelected: activeKVBits,
+            reason: String(format: "Fits cleanly: %.2f GB total vs %.1f GB safe GPU budget (%.1f GB headroom · %d-bit KV).", totalGB, budgetGB, headroomGB, activeKVBits),
             recommendedModelID: rec.modelID,
             recommendedModelName: rec.displayName
         )

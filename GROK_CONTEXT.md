@@ -1,0 +1,30 @@
+# GROK_CONTEXT — HiveDeck
+
+Machine-oriented context for future Grok Bot sessions evaluating, testing, or extending `davidprush/hivedeck`.
+
+## Project Identity
+- **App:** HiveDeck (native macOS Apple Silicon MLX compute swarm desktop app)
+- **Current Release State:** `v2.2.0` (build `217`, source commit `4224b12`)
+- **Language / Toolchain:** Swift 6.2 (`swift-tools-version: 6.2`), macOS 15+ (`arm64`), SwiftUI + AppKit + Metal + `mlx-swift` / `mlx-swift-lm`
+- **License:** MIT (`LICENSE`, `NOTICE`, `LICENSES/` — all bundled inside `HiveDeck.app`)
+
+## Module Architecture
+- `HiveDeckCore`: Domain models, two-layer roles (Compute: Coordinator / Sharded Worker / Draft / Standby; Resilience: Owner / Doctor / Witness), `ProjectWorkspace` secret exclusions, KV & memory budget policies.
+- `HiveDeckDiscovery`: Bonjour `_hivedeck._tcp` discovery, 6-digit TLS-pinned pairing, transitive cluster roster gossip.
+- `HiveDeckTelemetry`: Pure-userland Metal / IOKit / Mach telemetry (no `sudo`, no `powermetrics`, no LaunchDaemons), 1 Hz 60-second ring buffers.
+- `HiveDeckMLX`: Native `mlx-swift` / `mlx-swift-lm` execution, in-loop speculative decoding, `RotatingKVCache` prefix reuse, Parity Gate against single-Mac reference.
+- `HiveDeckResilience`: Owner ↔ Doctor ↔ Witness quorum ring, lease epochs, self-heal orchestration.
+- `HiveDeckUI`: 5-tab centered glass UI (`Fleet`, `Chat`, `Telemetry`, `Resilience`, `Settings`), proportional Live Swarm Topology, unified viewport-locked Settings + Models panel, `Theme.swift` (blurred transparency locked).
+- Executables: `HiveDeckApp` (GUI), `HiveDeckWorker` (isolated MLX inference process), `HiveDeckPeerCLI` (bundled helper).
+
+## Build, Test & Release Contract
+- **Unit Tests:** `swift test -j 2` (use `-j 2` on 16 GB build hosts to stay strictly under the 2 GB swap cap).
+- **Release DMG:** `./scripts/build_dmg.sh` builds `HiveDeck`, `HiveDeckWorker`, `HiveDeckPeerCLI`, compiles/bundles `mlx.metallib`, embeds `LICENSE`/`NOTICE`/`LICENSES/`, ad-hoc signs, and produces `dist/HiveDeck-<version>.dmg` + `.sha256`.
+- **DMG Mounting on macOS 27+:** Prefer `diskutil image attach --mountOptions nobrowse --readOnly --mountPoint <dir> <dmg>` (fallback to `hdiutil attach`).
+
+## Hard Invariants & Rules
+1. **System-Agnostic & Public-Safe:** Zero hardcoded hostnames, private IPs, usernames, `/Users/<name>` paths, or real TLS fingerprints. Fixture TLS fingerprints must remain masked (`sha256: <masked-fixture>`).
+2. **Theme Lock:** Do not alter `Theme.swift` color palette, blurred transparency (`hudWindow` material, always-active behind-window blending), or `System` Light/Dark default unless explicitly authorized.
+3. **Loopback-Only Bridge:** Local OpenAI/MCP API (`127.0.0.1:11435`) is off by default and must never bind `0.0.0.0`.
+4. **Pure Userland:** Never require `sudo`, administrator prompts, Python virtual environments, or LaunchDaemons.
+5. **Pre-Push Gates:** Full-history `gitleaks` (0), `trufflehog` (0), private-string sweep (0), binary `strings` check (0), EXIF/OCR check on all `docs/screenshots/*.png` (0), and noreply commit author (`davidprush@users.noreply.github.com`).

@@ -15,7 +15,12 @@ extension SwarmViewModel {
     }
 
     public func assessment(for model: MLXModelDescriptor) -> MemoryPreflightAssessment {
-        MemoryGuardrail.assess(model: model, profile: hardwareMemoryProfile, contextTokens: model.recommendedContextTokens, kvBits: 4)
+        MemoryGuardrail.assess(
+            model: model,
+            profile: effectiveHardwareProfile,
+            scope: modelAdvisorScope,
+            contextTokens: model.recommendedContextTokens
+        )
     }
 
     public func selectModel(_ model: MLXModelDescriptor) {
@@ -30,7 +35,7 @@ extension SwarmViewModel {
     }
 
     public func switchToRecommendedModel() {
-        let rec = MemoryGuardrail.recommendedModel(for: hardwareMemoryProfile)
+        let rec = MemoryGuardrail.recommendedModel(for: effectiveHardwareProfile, scope: modelAdvisorScope)
         plan.modelID = rec.modelID
         plan.estimatedModelGB = rec.estimatedMemoryGB
         inferenceErrorMessage = nil
@@ -243,8 +248,19 @@ extension SwarmViewModel {
                 plan.nodes[i].displayName = genericNames[i]
                 plan.nodes[i].hostAddress = "mac-\(i + 1).local"
             }
+            plan.nodes[i].memoryTotalGB = 24.0
+            var chip = plan.nodes[i].chipName
+            if let cut = chip.range(of: " · ") {
+                chip = String(chip[..<cut.lowerBound])
+            }
+            if chip.hasSuffix(" GB") {
+                chip = "Apple Silicon"
+            }
+            plan.nodes[i].chipName = chip + " · 24 GB"
         }
-        hardwareMemoryProfile = HardwareMemoryProfile.simulated(physicalRAMGB: 24.0, safeWorkingSetGB: 16.5)
+        plan.modelID = "mlx-community/Qwen3.8-27B-4bit"
+        plan.estimatedModelGB = 16.07
+        hardwareMemoryProfile = HardwareMemoryProfile.simulated(physicalRAMGB: 24.0)
         liveTelemetry = InferenceTelemetrySnapshot(
             decodeTokPerSec: 42.6,
             prefillTokPerSec: 388.0,
@@ -258,12 +274,49 @@ extension SwarmViewModel {
         )
 
         switch scenario {
-        case "advisor":
-            selectedTab = .models
-            // Select a 64 GB+ / Swarm model on a 24 GB Mac to demonstrate hard pre-flight memory block + Switch button
-            if let big = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen3-Coder-Next-4bit" }) {
+        case "advisor", "models-single":
+            selectedTab = .settings
+            modelAdvisorScope = .singleMac
+            if let big = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "nightmedia/Qwen3-Coder-Next-mxfp4-mlx" }) {
                 selectModel(big)
             }
+        case "models-swarm":
+            selectedTab = .settings
+            modelAdvisorScope = .pooledSwarm
+            if let big = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "nightmedia/Qwen3-Coder-Next-mxfp4-mlx" }) {
+                selectModel(big)
+            }
+            liveTelemetry = InferenceTelemetrySnapshot(
+                decodeTokPerSec: 48.4,
+                prefillTokPerSec: 612.0,
+                ttftMs: 142.0,
+                wiredVRAMPercent: 72.0,
+                kvCacheMB: 512.0,
+                contextTokensUsed: 8192,
+                contextTokensLimit: 65536,
+                kvBits: 4,
+                prefixCacheHitRate: 0.74
+            )
+            compositor = CompositorMetrics(prefixCacheHitRate: 0.74, speculativeAcceptRate: 0.82, speedupVsSingleMac: 1.8, draftDepth: 3, parityStatus: .pass)
+        case "telemetry", "telemetry-topology":
+            selectedTab = .telemetry
+            modelAdvisorScope = .pooledSwarm
+            if let rec = MLXModelDescriptor.curatedCatalog.first(where: { $0.modelID == "mlx-community/Qwen3.8-27B-4bit" }) {
+                selectModel(rec)
+            }
+            liveTelemetry = InferenceTelemetrySnapshot(
+                decodeTokPerSec: 48.4,
+                prefillTokPerSec: 612.0,
+                ttftMs: 142.0,
+                wiredVRAMPercent: 68.0,
+                kvCacheMB: 410.0,
+                contextTokensUsed: 6144,
+                contextTokensLimit: 32768,
+                kvBits: 4,
+                prefixCacheHitRate: 0.74
+            )
+            compositor = CompositorMetrics(prefixCacheHitRate: 0.74, speculativeAcceptRate: 0.84, speedupVsSingleMac: 1.8, draftDepth: 3, parityStatus: .pass)
+            telemetryHistory = TelemetryHistoryBuffer.seededFixture(baseDecode: 48.4, baseVRAM: 40.1, tbRTT: 0.18, wifiRTT: 2.40)
         case "workspace":
             selectedTab = .chat
             showWorkspacePanel = true
@@ -332,7 +385,7 @@ extension SwarmViewModel {
                 HiveDeckChatMessage(role: .user, content: "How does 4-bit quantized KV cache interact with Metal recommendedMaxWorkingSetSize on a 24 GB Apple Silicon Mac?"),
                 HiveDeckChatMessage(
                     role: .assistant,
-                    content: "On a 24 GB Apple Silicon Mac, Metal typically reports a ~16.5 GB recommendedMaxWorkingSetSize [3]. Setting MLX Memory.memoryLimit and Memory.cacheLimit within that budget prevents WindowServer stalls [1], while enabling 4-bit quantized KV cache (kvBits = 4) reduces KV-cache memory by roughly 4x so 26B–27B 4-bit models stay safely inside the 16.5 GB GPU envelope [2].",
+                    content: "On a 24 GB Apple Silicon Mac, Metal typically reports a ~17.3 GB recommendedMaxWorkingSetSize [3]. Setting MLX Memory.memoryLimit and Memory.cacheLimit within that budget prevents WindowServer stalls [1], while enabling 4-bit quantized KV cache (kvBits = 4) reduces KV-cache memory by roughly 4x so 26B–27B 4-bit models stay safely inside the 17.3 GB GPU envelope [2].",
                     metrics: ChatTurnMetrics(decodeTokPerSec: 54.2, prefillTokPerSec: 412.0, tokensGenerated: 68, prefixCacheHitRate: 0.64, deviceName: "Apple M4 Pro", ttftMs: 96, wiredVRAMPercent: 58, kvCacheMB: 224),
                     citations: cites
                 )

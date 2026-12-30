@@ -568,6 +568,27 @@ public final class ProjectWorkspaceManager: @unchecked Sendable {
             throw WorkspaceError.commandExecutionFailed(error.localizedDescription)
         }
 
+        // Drain both pipes while the command runs so output cannot block it or defeat the timeout.
+        final class PipeCapture: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            func store(_ value: Data) { lock.withLock { data = value } }
+            func load() -> Data { lock.withLock { data } }
+        }
+        let outCapture = PipeCapture()
+        let errCapture = PipeCapture()
+        let readers = DispatchGroup()
+        readers.enter()
+        Thread {
+            outCapture.store(outPipe.fileHandleForReading.readDataToEndOfFile())
+            readers.leave()
+        }.start()
+        readers.enter()
+        Thread {
+            errCapture.store(errPipe.fileHandleForReading.readDataToEndOfFile())
+            readers.leave()
+        }.start()
+
         let deadline = CFAbsoluteTimeGetCurrent() + max(1.0, timeoutSec)
         while proc.isRunning && CFAbsoluteTimeGetCurrent() < deadline {
             usleep(10_000)
@@ -575,10 +596,11 @@ public final class ProjectWorkspaceManager: @unchecked Sendable {
         if proc.isRunning {
             proc.terminate()
         }
+        readers.wait()
         proc.waitUntilExit()
 
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let outData = outCapture.load()
+        let errData = errCapture.load()
         req.exitCode = proc.terminationStatus
         req.stdout = String(data: outData, encoding: .utf8) ?? ""
         req.stderr = String(data: errData, encoding: .utf8) ?? ""

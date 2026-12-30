@@ -32,6 +32,37 @@ public enum WorkerEvent: Codable, Sendable {
     case error(requestID: String?, message: String)
 }
 
+/// Accumulates worker stderr independently of the live stdout stream.
+private final class WorkerStderrCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private let done = DispatchGroup()
+    private var data = Data()
+    private var finished = false
+
+    init(_ pipe: Pipe) {
+        done.enter()
+        let handle = pipe.fileHandleForReading
+        handle.readabilityHandler = { [self] handle in
+            lock.withLock {
+                guard !finished else { return }
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    finished = true
+                    handle.readabilityHandler = nil
+                    done.leave()
+                } else {
+                    data.append(chunk)
+                }
+            }
+        }
+    }
+
+    func finish() -> Data {
+        done.wait()
+        return lock.withLock { data }
+    }
+}
+
 /// Manages an isolated out-of-process HiveDeckWorker helper binary over line-delimited JSON IPC.
 /// Guarantees <250 ms cancellation via cooperative cancel followed by immediate SIGKILL if Metal stalls.
 public final class HiveDeckWorkerClient: @unchecked Sendable {
@@ -118,6 +149,8 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
                 return
             }
 
+            let stderrCapture = WorkerStderrCapture(stderrPipe)
+
             let payload = WorkerRunPayload(
                 requestID: requestID,
                 request: request,
@@ -167,7 +200,7 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
                 if wasCancelled {
                     continuation.finish(throwing: MLXRuntimeError.cancelled)
                 } else {
-                    let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errData = stderrCapture.finish()
                     let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     continuation.finish(throwing: MLXRuntimeError.executionFailed(errStr.isEmpty ? "HiveDeckWorker exited unexpectedly" : errStr))
                 }

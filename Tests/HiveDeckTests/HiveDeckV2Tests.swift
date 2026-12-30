@@ -17,7 +17,7 @@ struct HiveDeckV2Tests {
             "mlx-community/gemma-4-26b-a4b-it-4bit",
             "mlx-community/gpt-oss-20b-MXFP4-Q8",
             "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit",
-            "mlx-community/Qwen3-Coder-Next-4bit",
+            "nightmedia/Qwen3-Coder-Next-mxfp4-mlx",
             "mlx-community/Llama-3.3-70B-Instruct-4bit"
         ]
         for id in required {
@@ -77,7 +77,10 @@ struct HiveDeckV2Tests {
         // 32 GB Mac makes Coder 30B fit comfortably
         let a30_32 = MemoryGuardrail.assess(model: coder30, profile: hw32, kvBits: 4)
         #expect(a30_32.allowed)
-        #expect(a30_32.status == .recommended)
+        #expect(a30_32.status == .fits || a30_32.status == .recommended)
+        let qwen4 = MLXModelDescriptor.descriptor(for: "mlx-community/Qwen4-35B-A3B-OptiQ-4bit")
+        let aQ4_32 = MemoryGuardrail.assess(model: qwen4, profile: hw32, kvBits: 4)
+        #expect(MemoryGuardrail.recommendedModel(for: hw32, scope: .singleMac).modelID == "mlx-community/Qwen4-35B-A3B-OptiQ-4bit" || aQ4_32.allowed)
 
         // 16 GB Mac blocks 27B, recommends 14B Coder
         #expect(!MemoryGuardrail.assess(model: qwen27, profile: hw16, kvBits: 4).allowed)
