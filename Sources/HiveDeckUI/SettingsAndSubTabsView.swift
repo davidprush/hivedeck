@@ -52,11 +52,14 @@ public struct PairingCardPanel: View {
     @Bindable var vm: SwarmViewModel
     public var compact: Bool
     public var internalPeerScroll: Bool
+    /// Settings shows this Mac's code masked until Reveal is confirmed. The Pair a Mac sheet keeps it visible.
+    public var masksCode: Bool
 
-    public init(vm: SwarmViewModel, compact: Bool = false, internalPeerScroll: Bool = false) {
+    public init(vm: SwarmViewModel, compact: Bool = false, internalPeerScroll: Bool = false, masksCode: Bool = false) {
         self.vm = vm
         self.compact = compact
         self.internalPeerScroll = internalPeerScroll
+        self.masksCode = masksCode
     }
 
     public var body: some View {
@@ -87,6 +90,13 @@ public struct PairingCardPanel: View {
             }
 
             // 6 monospaced digit boxes
+            if masksCode {
+                MaskedCodeView(code: vm.pairingCode, style: .digitBoxes,
+                               fontSize: compact ? 17 : 21, fontDesign: p.mono,
+                               textColor: p.textPrimary, buttonColor: p.blue,
+                               boxFill: p.surface, boxStroke: p.borderStrong, boxStrokeWidth: p.hairline,
+                               boxHeight: compact ? 28 : 38, boxSpacing: compact ? 5 : 7, compact: compact)
+            } else {
             HStack(spacing: compact ? 5 : 7) {
                 ForEach(Array(vm.pairingCode.enumerated()), id: \.offset) { _, ch in
                     Text(String(ch))
@@ -96,6 +106,7 @@ public struct PairingCardPanel: View {
                         .background(p.surface, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.borderStrong, lineWidth: p.hairline))
                 }
+            }
             }
 
             HStack(spacing: 8) {
@@ -428,7 +439,7 @@ public struct SettingsTabView: View {
 
                 // BAND 3: Bottom Workspace (fills remaining viewport height; ONLY internal lists scroll)
                 HStack(alignment: .top, spacing: layout.gap) {
-                    PairingCardPanel(vm: vm, compact: layout.compact, internalPeerScroll: true)
+                    PairingCardPanel(vm: vm, compact: layout.compact, internalPeerScroll: true, masksCode: true)
                         .frame(width: layout.pairingColumnWidth)
                         .frame(maxHeight: .infinity)
 

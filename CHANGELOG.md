@@ -2,6 +2,10 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.3.1] - 2026-12-30 (Build 219)
+### Changed
+- Settings: this Mac's 6-digit pairing code on the Pair a New Mac card is masked by default. Reveal asks "Show this code?" first, and a revealed code hides again after 30 seconds or when the window loses focus, the tab changes, or the app quits. Copy works while masked; the clipboard copy is marked concealed and cleared after 60 seconds. The Pair a Mac sheet is unchanged.
+
 ## [2.3.0] - 2026-12-30 (Build 218)
 ### Added
 - Ordered per-machine address fallback lists for pairing and telemetry/monitoring sync (try Thunderbolt, LAN, `.local`, and Tailscale in exact user order with per-attempt timeouts and TLS identity pinning independent of address).

@@ -1,0 +1,273 @@
+import SwiftUI
+import AppKit
+import Combine
+
+// Copied into this app for the Scintora interface standard, phase 2 (Settings code concealment).
+// Self-contained: no package dependency.
+
+/// Rules for a connection or pairing code shown in Settings.
+/// Masked by default. Reveal asks "Show this code?" first. A revealed code hides again
+/// after 30 seconds, and at once on window focus loss, page or tab change, or quit.
+/// Copy works while masked; the clipboard item is marked concealed and cleared after 60 seconds
+/// if it is still the copy this control made.
+@MainActor
+public final class MaskedCodeModel: ObservableObject {
+    public static let revealSeconds: TimeInterval = 30
+    public static let clipboardSeconds: TimeInterval = 60
+    public static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    public static let maskCharacter = "\u{2022}"
+
+    @Published public private(set) var isRevealed = false
+    @Published public var isConfirming = false
+
+    public let revealDuration: TimeInterval
+    public let clipboardDelay: TimeInterval
+    private let pasteboard: NSPasteboard
+    private var hideTask: Task<Void, Never>?
+    private var clearTask: Task<Void, Never>?
+    private var copiedChangeCount: Int?
+    private var copiedText: String?
+
+    public init(pasteboard: NSPasteboard = .general,
+                revealDuration: TimeInterval = MaskedCodeModel.revealSeconds,
+                clipboardDelay: TimeInterval = MaskedCodeModel.clipboardSeconds) {
+        self.pasteboard = pasteboard
+        self.revealDuration = revealDuration
+        self.clipboardDelay = clipboardDelay
+    }
+
+    /// The Reveal button. Only opens the confirmation; the code stays masked.
+    public func requestReveal() {
+        guard !isRevealed else { return }
+        isConfirming = true
+    }
+
+    /// Cancel in the confirmation. The code stays masked.
+    public func cancelReveal() {
+        isConfirming = false
+    }
+
+    /// Show in the confirmation. Reveals only if the confirmation is open.
+    public func confirmReveal() {
+        guard isConfirming else { return }
+        isConfirming = false
+        isRevealed = true
+        hideTask?.cancel()
+        let delay = revealDuration
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
+    /// Masks the code again and closes any open confirmation.
+    public func hide() {
+        hideTask?.cancel()
+        hideTask = nil
+        isConfirming = false
+        isRevealed = false
+    }
+
+    public func windowLostFocus() { hide() }
+    public func pageChanged() { hide() }
+    public func willQuit() { hide() }
+
+    /// What the screen shows for the code.
+    public func displayText(for code: String) -> String {
+        isRevealed ? code : String(repeating: Self.maskCharacter, count: max(code.count, 6))
+    }
+
+    /// What VoiceOver reads for the code.
+    public func accessibilityValue(for code: String) -> String {
+        isRevealed ? code.map(String.init).joined(separator: " ") : "hidden"
+    }
+
+    /// Copies the code even while it is masked, marked as concealed for clipboard managers.
+    @discardableResult
+    public func copy(_ code: String) -> Bool {
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.string, Self.concealedType], owner: nil)
+        let ok = pasteboard.setString(code, forType: .string)
+        pasteboard.setString("", forType: Self.concealedType)
+        copiedChangeCount = pasteboard.changeCount
+        copiedText = code
+        clearTask?.cancel()
+        let delay = clipboardDelay
+        clearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.clearClipboardIfStillOurs()
+        }
+        return ok
+    }
+
+    /// Clears the clipboard only if nothing else has been copied since.
+    public func clearClipboardIfStillOurs() {
+        defer { copiedChangeCount = nil; copiedText = nil }
+        guard let count = copiedChangeCount, pasteboard.changeCount == count,
+              pasteboard.string(forType: .string) == copiedText else { return }
+        pasteboard.clearContents()
+    }
+}
+
+public enum MaskedCodeStyle {
+    /// One line of text, as OpsDeck shows its code.
+    case plain
+    /// One box per digit, as HiveDeck shows its code.
+    case digitBoxes
+}
+
+/// A Settings code that stays hidden until the user confirms Reveal.
+public struct MaskedCodeView: View {
+    let code: String
+    let style: MaskedCodeStyle
+    let fontSize: CGFloat
+    let fontDesign: Font.Design
+    let textColor: Color
+    let buttonColor: Color
+    let boxFill: Color
+    let boxStroke: Color
+    let boxStrokeWidth: CGFloat
+    let boxHeight: CGFloat
+    let boxSpacing: CGFloat
+    let compact: Bool
+
+    @StateObject private var model: MaskedCodeModel
+    @State private var hostWindow: NSWindow?
+    @State private var copiedNote = false
+
+    public init(code: String,
+                style: MaskedCodeStyle = .plain,
+                fontSize: CGFloat,
+                fontDesign: Font.Design = .monospaced,
+                textColor: Color,
+                buttonColor: Color,
+                boxFill: Color = .clear,
+                boxStroke: Color = .clear,
+                boxStrokeWidth: CGFloat = 1,
+                boxHeight: CGFloat = 38,
+                boxSpacing: CGFloat = 7,
+                compact: Bool = false,
+                model: MaskedCodeModel? = nil) {
+        self.code = code
+        self.style = style
+        self.fontSize = fontSize
+        self.fontDesign = fontDesign
+        self.textColor = textColor
+        self.buttonColor = buttonColor
+        self.boxFill = boxFill
+        self.boxStroke = boxStroke
+        self.boxStrokeWidth = boxStrokeWidth
+        self.boxHeight = boxHeight
+        self.boxSpacing = boxSpacing
+        self.compact = compact
+        _model = StateObject(wrappedValue: model ?? MaskedCodeModel())
+    }
+
+    public var body: some View {
+        Group {
+            switch style {
+            case .plain:
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    codeText
+                    controls
+                }
+            case .digitBoxes:
+                VStack(alignment: .leading, spacing: compact ? 4 : 6) {
+                    boxes
+                    controls
+                }
+            }
+        }
+        .background(MaskedCodeWindowReader { hostWindow = $0 })
+        .confirmationDialog("Show this code?", isPresented: $model.isConfirming, titleVisibility: .visible) {
+            Button("Show") { model.confirmReveal() }
+            Button("Cancel", role: .cancel) { model.cancelReveal() }
+        } message: {
+            Text("The code hides again after 30 seconds, or when this window loses focus.")
+        }
+        .onChange(of: code) { _, _ in model.hide() }
+        .onDisappear { model.pageChanged() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            guard model.isRevealed || model.isConfirming else { return }
+            guard let lost = note.object as? NSWindow else { return }
+            // A confirmation sheet taking key focus is not the user leaving the window.
+            if lost.isSheet { return }
+            if let host = hostWindow, lost !== host, lost.sheetParent !== host { return }
+            if NSApp.keyWindow?.sheetParent === hostWindow, hostWindow != nil { return }
+            model.windowLostFocus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            model.windowLostFocus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            model.willQuit()
+        }
+    }
+
+    private var codeText: some View {
+        Text(model.displayText(for: code))
+            .font(.system(size: fontSize, weight: .bold, design: fontDesign))
+            .foregroundStyle(textColor)
+            .lineLimit(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Pairing code")
+            .accessibilityValue(model.accessibilityValue(for: code))
+    }
+
+    private var boxes: some View {
+        HStack(spacing: boxSpacing) {
+            ForEach(Array(model.displayText(for: code).enumerated()), id: \.offset) { _, ch in
+                Text(String(ch))
+                    .font(.system(size: fontSize, weight: .bold, design: fontDesign))
+                    .foregroundStyle(textColor)
+                    .frame(maxWidth: .infinity, minHeight: boxHeight)
+                    .background(boxFill, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(boxStroke, lineWidth: boxStrokeWidth))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Pairing code")
+        .accessibilityValue(model.accessibilityValue(for: code))
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            if model.isRevealed {
+                smallButton("Hide") { model.hide() }
+            } else {
+                smallButton("Reveal\u{2026}") { model.requestReveal() }
+            }
+            smallButton(copiedNote ? "Copied" : "Copy") {
+                model.copy(code)
+                copiedNote = true
+                Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copiedNote = false }
+            }
+            .accessibilityHint("Copies the code without showing it")
+        }
+    }
+
+    private func smallButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: compact ? 10 : 11, weight: .semibold))
+                .foregroundStyle(buttonColor)
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Finds the NSWindow that hosts this SwiftUI view, so focus loss is judged per window.
+struct MaskedCodeWindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow?) -> Void
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView(frame: .zero)
+        DispatchQueue.main.async { onWindow(v.window) }
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {
+        DispatchQueue.main.async { onWindow(v.window) }
+    }
+}
