@@ -76,6 +76,7 @@ public struct LinkBadgeView: View {
         case .thunderbolt: return palette.blue
         case .ethernet: return palette.amber
         case .wifi: return palette.purple
+        case .tailscale: return palette.teal
         case .loopback: return palette.teal
         case .unknown: return palette.textMuted
         }

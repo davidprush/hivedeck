@@ -12,6 +12,16 @@ struct NumericAddress: Equatable, Sendable {
     var isIPv6: Bool { bytes.count == 16 }
     var isLoopback: Bool { isIPv6 ? bytes == [UInt8](repeating: 0, count: 15) + [1] : bytes[0] == 127 }
     var isIPv6LinkLocal: Bool { isIPv6 && bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 }
+    /// Tailscale IPv4 CGNAT range: 100.64.0.0/10 (RFC 6598).
+    var isTailscaleCGNAT: Bool { !isIPv6 && bytes.count == 4 && bytes[0] == 100 && (bytes[1] & 0xc0) == 64 }
+    /// Tailscale IPv6 ULA prefix: fd7a:115c:a1e0::/48.
+    var isTailscaleULA: Bool {
+        isIPv6 && bytes.count == 16
+            && bytes[0] == 0xfd && bytes[1] == 0x7a
+            && bytes[2] == 0x11 && bytes[3] == 0x5c
+            && bytes[4] == 0xa1 && bytes[5] == 0xe0
+    }
+    var isTailscale: Bool { isTailscaleCGNAT || isTailscaleULA }
 
     init?(_ text: String) {
         let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "%", maxSplits: 1)
@@ -127,8 +137,10 @@ enum KernelPathLookup {
         for addresses: [NumericAddress],
         route: (NumericAddress) -> String? = usableRouteInterface
     ) -> LinkType? {
-        let kinds = Set(addresses.filter { !$0.isLoopback }.compactMap(route)
-            .map { InterfaceClassifier.classify(interfaceName: $0) })
+        let kinds = Set(addresses.filter { !$0.isLoopback }.compactMap { addr -> LinkType? in
+            guard let iface = route(addr) else { return nil }
+            return InterfaceClassifier.classify(interfaceName: iface, destinationAddress: addr)
+        })
         guard kinds.count == 1, let kind = kinds.first, kind != .unknown, kind != .loopback else { return nil }
         return kind
     }
@@ -164,7 +176,7 @@ enum KernelPathLookup {
               InterfaceClassifier.carrierActive(
                   flagsUpAndRunning: match.flagsUpAndRunning, linkStateActive: match.linkStateActive
               ) else { return .unknown }
-        return InterfaceClassifier.classify(interfaceName: match.name)
+        return InterfaceClassifier.classify(interfaceName: match.name, destinationAddress: match.address)
     }
 
     /// Numeric local and remote address of an accepted connection.

@@ -150,12 +150,12 @@ public struct PairingCardPanel: View {
 
             // Manual IP / Host Fallback
             VStack(alignment: .leading, spacing: compact ? 4 : 6) {
-                Text(p.label("JOIN PEER · MANUAL HOST / IP FALLBACK"))
+                Text(p.label("JOIN PEER · ORDERED HOST / IP / TAILSCALE FALLBACK"))
                     .font(.system(size: 9.5, weight: .semibold, design: p.mono))
                     .foregroundStyle(p.textSecondary)
                     .lineLimit(1)
                 HStack(spacing: compact ? 5 : 7) {
-                    TextField("Host or IP (e.g. mac-node.local)", text: $vm.manualHost)
+                    TextField("Host(s) in order (e.g. 192.0.2.10, peer.local, peer.example.ts.net)", text: $vm.manualHost)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: compact ? 10 : 11))
                     TextField("Port", text: $vm.manualPort)
@@ -194,6 +194,28 @@ public struct PairingCardPanel: View {
                         .foregroundStyle(p.green)
                         .lineLimit(2)
                 }
+
+                HStack(spacing: compact ? 5 : 7) {
+                    Text(p.label("TAILSCALE ENDPOINT"))
+                        .font(.system(size: 9, weight: .semibold, design: p.mono))
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
+                    TextField("Optional (e.g. mac.example.ts.net or 100.64.0.10)", text: $vm.localTailscaleEndpoint)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: compact ? 10 : 10.5))
+                    Button("Save") {
+                        vm.saveLocalTailscaleEndpoint(vm.localTailscaleEndpoint)
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(p.blue)
+                    .buttonStyle(.plain)
+                }
+                if let tsStatus = vm.tailscaleEndpointStatus {
+                    Text(tsStatus)
+                        .font(.system(size: 9.5, design: p.mono))
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
+                }
             }
         }
         .padding(pad)
@@ -205,7 +227,7 @@ public struct PairingCardPanel: View {
     @ViewBuilder
     private func peerListContent(p: HiveDeckPalette) -> some View {
         if vm.discoveredPeers.isEmpty {
-            Text("Listening over Thunderbolt Bridge, Ethernet, and Wi-Fi… Open HiveDeck on another Apple Silicon Mac or use manual host fallback below.")
+            Text("Listening over Thunderbolt Bridge, Ethernet, and Wi-Fi… For cross-subnet or Tailscale peers, enter ordered addresses below.")
                 .font(.system(size: 10, design: p.mono))
                 .foregroundStyle(p.textMuted)
                 .frame(maxWidth: .infinity, alignment: .leading)

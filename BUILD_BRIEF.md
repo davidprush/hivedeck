@@ -11,13 +11,14 @@ Install `HiveDeck.dmg` on any 2+ Apple Silicon Macs with zero system password pr
 2. Two-node local peer pairing via 6-digit TLS-pinned code (Bonjour + manual host/IP fallback), signed 1 Hz pure-userland Metal/IOKit telemetry exchange, and dynamic two-layer role assignment with preview/confirm & undo.
 3. Verified real Apple Silicon MLX inference execution with prefix/KV cache reuse tracking, adaptive speculative depth (0–4) with lossless rollback, single-node vs swarm Parity Gate, and Doctor/Witness Self-Heal Gate recovery on simulated worker drop.
 4. Native SwiftUI Ops Centre Slate + HUDdy UI matching Prototype v2, verified via real Aqua GUI screenshots at normal and small window sizes (no dead ends, no layout clipping).
-5. Clean `HiveDeck.dmg` drag-to-`/Applications` install test with zero password prompts, SHA-256 checksum, `gitleaks` 0 leaks, 0 hardcoded hostnames/IPs/usernames/sudo/powermetrics, and build host swap strictly under 2 GB.
+5. Clean `HiveDeck.dmg` drag-to-`/Applications` install test with zero password prompts, SHA-256 checksum, `gitleaks` 0 leaks, 0 hardcoded hostnames/IPs/usernames/sudo/powermetrics, and fallback 16 GB build-host swap strictly under 2 GB.
 
 ### Out of Scope for v1
 - xkv-bridge cross-host KV handoff, Neural Conductor Core ML ANE policy models, NVMe conversation parking, Windows/Linux support, GitHub publishing, touching live fleet Macs.
 
 ## 2. Environment
-- **Host**: Apple Silicon M1, 16 GB unified memory, macOS 27.2.1 (arm64-apple-macosx27.2.0)
+- **Primary build host**: Apple Silicon Mac with 24 GB+ unified memory (macOS 15.0+, verified on macOS 27.3, `arm64`)
+- **Fallback build host**: Apple Silicon M1, 16 GB unified memory — strict 2 GB swap cap and **no local AI model workloads** (`HF_HUB_OFFLINE=1`; HiveDeck model workloads must not run on the 16 GB fallback host)
 - **Toolchain**: Swift 6.4.2, Xcode 27.2, `hdiutil`, `codesign`, `screencapture`, `gitleaks` 8.30.1
 - **Shell**: `/bin/zsh`
 - **Package manager**: Swift Package Manager (100% standalone native mlx-swift + mlx-swift-lm, zero Python)
@@ -26,7 +27,7 @@ Install `HiveDeck.dmg` on any 2+ Apple Silicon Macs with zero system password pr
 ## 3. Hard Rules
 1. **Zero hardcoded hostnames, IPs, usernames, or fleet data** anywhere in source, tests, scripts, or fixtures. Generic test fixtures only (e.g., `Node-A`, `Node-B`).
 2. **Pure userland**: ZERO `sudo`, ZERO root LaunchDaemons (`/Library/LaunchDaemons`), ZERO `sudo powermetrics`, ZERO system password prompts on install or run.
-3. **Swap cap**: Keep build host swap strictly under 2 GB at all times (build with `-j2` / `-j4`, record `sysctl vm.swapusage` before, peak, and after).
+3. **Swap cap**: Keep the 16 GB fallback build host swap strictly under 2 GB at all times (build with `-j 2`, record `sysctl vm.swapusage` before, peak, and after; never run local AI model workloads on the 16 GB fallback host).
 4. **Security**: Scrub all real IPs/secrets; `gitleaks` must report 0 leaks; never push to GitHub; never touch live Macs.
 5. **Usability**: No loops or dead ends; destructive/lifecycle actions (Join, Drain, Remove) preview/confirm and support undo; errors preserve user input; verified at normal and small window sizes.
 

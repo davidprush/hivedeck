@@ -614,6 +614,7 @@ public struct TelemetryTopologyView: View {
             case .thunderbolt: return p.blue
             case .ethernet: return p.green
             case .wifi: return p.purple
+            case .tailscale: return p.teal
             case .loopback, .unknown: return p.textMuted
             }
         }()
@@ -622,6 +623,7 @@ public struct TelemetryTopologyView: View {
             case .thunderbolt: return bwGbps >= 36.0 ? "TB5 / TB4 RDMA" : "Thunderbolt 4"
             case .ethernet: return "Ethernet TLS"
             case .wifi: return "Wi-Fi TLS Pinned"
+            case .tailscale: return "Tailscale TLS"
             case .loopback: return "Local Loopback"
             case .unknown: return "TLS Link"
             }

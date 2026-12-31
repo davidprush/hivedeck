@@ -8,3 +8,5 @@ build-artifacts/
 *.dmg
 *.sha256
 .build-release/
+peer-addresses.json
+*.local.json

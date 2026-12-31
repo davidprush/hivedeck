@@ -36,11 +36,43 @@ public enum InterfaceClassifier {
         return .unknown
     }
 
+    /// Returns true when the host string is a Tailscale MagicDNS name (*.ts.net) or
+    /// Tailscale CGNAT/ULA IP (100.64.0.0/10 or fd7a:115c:a1e0::/48).
+    /// Non-Tailscale VPN endpoints (e.g. 10.x / 192.168.x) return false.
+    public static func isTailscaleHost(_ host: String) -> Bool {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        let noTrailingDot = trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
+        if noTrailingDot.hasSuffix(".ts.net") { return true }
+        return NumericAddress(trimmed)?.isTailscale == true
+    }
+
+    /// Classifies an interface with its assigned or destination addresses so Tailscale utun
+    /// interfaces (carrying 100.64.0.0/10 or fd7a:115c:a1e0::/48) are distinguished from
+    /// generic/other VPN utun interfaces (which remain .unknown).
+    public static func classify(interfaceName: String, addresses: [String]) -> LinkType {
+        let lower = interfaceName.lowercased()
+        if lower.hasPrefix("utun") {
+            let hasTailscaleAddr = addresses.contains { NumericAddress($0)?.isTailscale == true }
+            return hasTailscaleAddr ? .tailscale : .unknown
+        }
+        return classify(interfaceName: interfaceName)
+    }
+
+    static func classify(interfaceName: String, destinationAddress: NumericAddress?) -> LinkType {
+        let lower = interfaceName.lowercased()
+        if lower.hasPrefix("utun") {
+            return (destinationAddress?.isTailscale == true) ? .tailscale : .unknown
+        }
+        return classify(interfaceName: interfaceName)
+    }
+
     public static func estimatedBandwidthGbps(for linkType: LinkType) -> Double {
         switch linkType {
         case .thunderbolt: return 20.0
         case .ethernet: return 1.0
         case .wifi: return 0.9
+        case .tailscale: return 0.5
         case .loopback: return 40.0
         case .unknown: return 0.5
         }
@@ -62,7 +94,15 @@ public enum InterfaceClassifier {
                 let name = String(cString: namePtr)
                 let family = current.pointee.ifa_addr?.pointee.sa_family
                 if isUp && (family == UInt8(AF_INET) || family == UInt8(AF_INET6)) && !seen.contains(name) {
-                    let kind = classify(interfaceName: name)
+                    var addrText = ""
+                    if let sa = current.pointee.ifa_addr {
+                        var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                        if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 {
+                            let utf8 = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+                            addrText = String(decoding: utf8, as: UTF8.self)
+                        }
+                    }
+                    let kind = classify(interfaceName: name, addresses: addrText.isEmpty ? [] : [addrText])
                     if kind != .unknown {
                         seen.insert(name)
                         result.append(DetectedInterface(
@@ -353,7 +393,8 @@ public enum InterfaceClassifier {
     /// Route lookup for a peer host using only cached resolution (safe on the main thread).
     /// nil when undetermined, including when the host's addresses are routed through different links.
     public static func cachedRouteLinkType(forRemoteHost host: String) -> LinkType? {
-        cachedAddresses(host).flatMap { KernelPathLookup.routeLink(for: $0) }
+        if isOnThisMac(host: host) { return nil }
+        return cachedAddresses(host).flatMap { KernelPathLookup.routeLink(for: $0) }
     }
 
     /// Link type of the interface that can actually reach a peer host, if determinable. May block on resolution.
@@ -369,6 +410,9 @@ public enum InterfaceClassifier {
         let lower = host.lowercased()
         if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
             return .loopback
+        }
+        if isTailscaleHost(host) {
+            return .tailscale
         }
         return unambiguousLink(fromSubnetMatches: subnetLinkMatches(remoteIP: host)) ?? .unknown
     }
@@ -444,8 +488,9 @@ public enum InterfaceClassifier {
         case .thunderbolt: return 0
         case .ethernet: return 1
         case .wifi: return 2
-        case .loopback: return 3
-        case .unknown: return 4
+        case .tailscale: return 3
+        case .loopback: return 4
+        case .unknown: return 5
         }
     }
 }

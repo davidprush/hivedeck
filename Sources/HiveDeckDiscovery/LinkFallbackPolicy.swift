@@ -22,8 +22,9 @@ public enum LinkFallbackPolicy {
         case .thunderbolt: return 0
         case .ethernet: return 1
         case .wifi: return 2
-        case .loopback: return 3
-        case .unknown: return 4
+        case .tailscale: return 3
+        case .loopback: return 4
+        case .unknown: return 5
         }
     }
 
@@ -56,9 +57,10 @@ public enum LinkFallbackPolicy {
             switch c.linkType {
             case .ethernet: return 0
             case .wifi: return 1
-            case .unknown: return 2
-            case .thunderbolt: return 3
-            case .loopback: return 4
+            case .tailscale: return 2
+            case .unknown: return 3
+            case .thunderbolt: return 4
+            case .loopback: return 5
             }
         }
         return unique.enumerated()
@@ -67,6 +69,36 @@ public enum LinkFallbackPolicy {
                 return ra == rb ? a.offset < b.offset : ra < rb
             }
             .map(\.element)
+    }
+
+    /// Combines an explicit user-configured ordered address list with discovered/advertised
+    /// alternate candidates. Explicit entries are tried FIRST in exact user-specified order
+    /// (excluding the currently failing host, loopback, and duplicates), followed by any
+    /// remaining discovered candidates ordered by `orderedFallbackCandidates`.
+    public static func orderedCandidatesWithExplicitList(
+        explicitHosts: [String],
+        port: UInt16,
+        discoveredCandidates: [PeerPathCandidate],
+        excludingHost currentHost: String
+    ) -> [PeerPathCandidate] {
+        var seen: Set<String> = [currentHost.lowercased()]
+        var ordered: [PeerPathCandidate] = []
+        for host in PeerAddressConfig.normalizedAddresses(explicitHosts) where port > 0 {
+            let key = host.lowercased()
+            if seen.contains(key) { continue }
+            if key == "localhost" || key == "127.0.0.1" || key == "::1" { continue }
+            seen.insert(key)
+            let hint: LinkType = InterfaceClassifier.isTailscaleHost(host) ? .tailscale : .unknown
+            ordered.append(PeerPathCandidate(host: host, port: port, linkType: hint))
+        }
+        let discovered = orderedFallbackCandidates(discoveredCandidates, excludingHost: currentHost)
+        for candidate in discovered {
+            let key = candidate.host.lowercased()
+            if seen.insert(key).inserted {
+                ordered.append(candidate)
+            }
+        }
+        return ordered
     }
 
     /// Candidates on a strictly more-preferred link than the one currently in use (for switch-back).

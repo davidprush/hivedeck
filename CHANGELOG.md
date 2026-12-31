@@ -2,6 +2,15 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.3.0] - 2026-12-30 (Build 218)
+### Added
+- Ordered per-machine address fallback lists for pairing and telemetry/monitoring sync (try Thunderbolt, LAN, `.local`, and Tailscale in exact user order with per-attempt timeouts and TLS identity pinning independent of address).
+- Dedicated `TAILSCALE` (`TS`) transport classification distinguishing Tailscale CGNAT/ULA/MagicDNS paths from other VPNs, prioritized after direct desk links (Thunderbolt → Ethernet → Wi-Fi → Tailscale).
+- Configurable local Tailscale endpoint advertisement and private user-local `peer-addresses.json` persistence (`~/Library/Application Support/HiveDeck/peer-addresses.json`, mode `0600`).
+
+### Fixed
+- Guarded host-specific `bridge0` test assertions behind capability checks and updated build-host documentation for 24 GB+ primary and 16 GB fallback hosts.
+
 ## [2.2.0] - 2026-12-28 (Build 217)
 ### Added
 - Proportional Live Swarm Topology in `Telemetry` with labeled Thunderbolt RDMA, Ethernet, Wi-Fi TLS Pinned, and Quorum Ring links across desktop, compact, and vertical window sizes.

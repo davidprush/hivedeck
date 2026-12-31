@@ -28,7 +28,7 @@ Running local LLMs across multiple Apple Silicon Macs usually means juggling Pyt
 
 - **5-Tab Glass Control Surface:** Dead-center tab bar (`Fleet`, `Chat`, `Telemetry`, `Resilience`, `Settings`) with System Light/Dark default and optional `HUDdy` / `HUDdy Slate` themes, preserving blurred transparency across window focus states.
 - **Proportional Live Swarm Topology (`Telemetry`):** Real-time labeled transport graph (Thunderbolt RDMA, Ethernet, Wi-Fi TLS Pinned, Owner ↔ Doctor ↔ Witness Quorum Ring) with rolling 60-second Swarm Decode, Pooled VRAM, and Inter-Mac RTT charts.
-- **Unified Settings & Verified Models (`Settings`):** Single-Mac and 3-Mac Swarm live memory budgets, adaptive KV cache policy (8-bit / 4-bit), 6-digit TLS-pinned Bonjour (`_hivedeck._tcp`) pairing, out-of-process verified MLX prompt runner with Parity Gate, and a curated catalog of verified MLX models.
+- **Unified Settings & Verified Models (`Settings`):** Single-Mac and 3-Mac Swarm live memory budgets, adaptive KV cache policy (8-bit / 4-bit), 6-digit TLS-pinned Bonjour (`_hivedeck._tcp`) and ordered multi-address fallback pairing (Thunderbolt, LAN, `.local`, and Tailscale), out-of-process verified MLX prompt runner with Parity Gate, and a curated catalog of verified MLX models.
 - **Isolated Out-of-Process MLX Worker (`HiveDeckWorker`):** Runs `mlx-swift` / `mlx-swift-lm` with bundled `mlx.metallib`, in-loop speculative decoding, `RotatingKVCache` prefix reuse, and strict memory/swap caps so the GUI stays responsive.
 - **Scoped Project Workspace & Cited Web Research:** Grant explicit folder access for read/search/diff workflows (with secret-file exclusions) and optional fenced web research via DuckDuckGo Lite, Brave Search API, or self-hosted SearXNG.
 - **Opt-In Local OpenAI & MCP Bridge:** Off by default; binds strictly to `127.0.0.1:11435` (never `0.0.0.0`) with JSON-RPC 2.0 MCP tools honoring workspace and memory guardrails.
@@ -50,10 +50,10 @@ Running local LLMs across multiple Apple Silicon Macs usually means juggling Pyt
 ## Requirements & Installation
 
 - **Requirements:** Apple Silicon Mac (`arm64`), macOS 15.0 or later.
-- **Prebuilt DMG:** Download `HiveDeck-2.2.0.dmg` and `HiveDeck-2.2.0.dmg.sha256` from [GitHub Releases](https://github.com/davidprush/hivedeck/releases), verify the checksum, and drag `HiveDeck.app` into `/Applications`.
+- **Prebuilt DMG:** Download `HiveDeck-2.3.0.dmg` and `HiveDeck-2.3.0.dmg.sha256` from [GitHub Releases](https://github.com/davidprush/hivedeck/releases), verify the checksum, and drag `HiveDeck.app` into `/Applications`.
 
 ```zsh
-shasum -a 256 -c HiveDeck-2.2.0.dmg.sha256
+shasum -a 256 -c HiveDeck-2.3.0.dmg.sha256
 ```
 
 ## Quick Start & Usage
@@ -71,13 +71,13 @@ Test Suite 'All tests' passed ...
 Executed ... tests, with 0 failures (0 unexpected)
 ```
 
-Build a standalone release `HiveDeck.app` and `HiveDeck-2.2.0.dmg`:
+Build a standalone release `HiveDeck.app` and `HiveDeck-2.3.0.dmg`:
 
 ```zsh
 ./scripts/build_dmg.sh
 ```
 
-**Expected output:** `dist/HiveDeck-2.2.0.dmg` and `dist/HiveDeck-2.2.0.dmg.sha256` created, ad-hoc signed, with `mlx.metallib`, `LICENSE`, `NOTICE`, and `LICENSES/` bundled inside `HiveDeck.app`.
+**Expected output:** `dist/HiveDeck-2.3.0.dmg` and `dist/HiveDeck-2.3.0.dmg.sha256` created, ad-hoc signed, with `mlx.metallib`, `LICENSE`, `NOTICE`, and `LICENSES/` bundled inside `HiveDeck.app`.
 
 ## Architecture & Repository Layout
 
@@ -108,6 +108,7 @@ HiveDeck/
 - **Appearance:** `Settings → Appearance & runtime` (`System` default follows macOS Light/Dark; `Dark`, `Light`, `HUDdy`, and `HUDdy Slate` are optional).
 - **Local API / MCP Bridge:** Disabled by default. Enable in `Settings → Local api bridge` to bind strictly to `127.0.0.1:11435`.
 - **Web Research:** Select `DuckDuckGo Lite` (zero-key default), `Brave Search API` (local key), or `Self-Hosted SearXNG`. Untrusted web content is always fenced from prompts and tool calls.
+- **Mixed-Network & Tailscale Pairing:** Bonjour (`_hivedeck._tcp`) discovers local desk Macs automatically. For Macs on isolated VLANs or remote subnets where `.local` does not resolve, enter a single Tailscale hostname/IP or a comma-separated ordered fallback list in `Settings → Pair a New Mac` (for example: `192.0.2.10, peer-mac.local, peer-mac.example.ts.net, 100.64.0.20`). HiveDeck tries each address in order with per-attempt timeouts, pins the peer by TLS identity fingerprint (independent of which address succeeded), classifies Tailscale separately from other VPNs (ranked after direct Thunderbolt, Ethernet, and Wi-Fi links), and persists per-machine address lists plus your optional advertised Tailscale endpoint in private user-local config at `~/Library/Application Support/HiveDeck/peer-addresses.json` (mode `0600`).
 - **Pairing:** Click `+ Pair Mac (6-Digit Code)` or use `Settings → Pair a new Mac` for Bonjour discovery or manual host/port join.
 
 ## Contributing

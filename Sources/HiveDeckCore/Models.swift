@@ -80,6 +80,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
     case thunderbolt = "THUNDERBOLT"
     case ethernet = "ETHERNET"
     case wifi = "WI-FI"
+    case tailscale = "TAILSCALE"
     case loopback = "LOCAL"
     case unknown = "UNKNOWN"
 
@@ -88,6 +89,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .thunderbolt: return "TB"
         case .ethernet: return "ETH"
         case .wifi: return "WI-FI"
+        case .tailscale: return "TS"
         case .loopback: return "LOCAL"
         case .unknown: return "LINK"
         }

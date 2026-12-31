@@ -50,6 +50,7 @@ public struct PeerWireMessage: Codable, Sendable {
     public var signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?
     public var signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>?
     public var clusterPSK: String?
+    public var alternateHosts: [String]?
 
     public init(
         kind: Kind,
@@ -66,7 +67,8 @@ public struct PeerWireMessage: Codable, Sendable {
         reason: String? = nil,
         signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>? = nil,
         signedRoster: SignedStatusEnvelope<ClusterRosterSnapshot>? = nil,
-        clusterPSK: String? = nil
+        clusterPSK: String? = nil,
+        alternateHosts: [String]? = nil
     ) {
         self.kind = kind
         self.nodeID = nodeID
@@ -83,6 +85,7 @@ public struct PeerWireMessage: Codable, Sendable {
         self.signedStatus = signedStatus
         self.signedRoster = signedRoster
         self.clusterPSK = clusterPSK
+        self.alternateHosts = alternateHosts
     }
 }
 
@@ -94,6 +97,7 @@ public enum PairingError: Error, LocalizedError, Sendable {
     case fingerprintMismatch
     case invalidSignature
     case timeout
+    case allAddressesFailed([AddressAttemptOutcome])
 
     public var errorDescription: String? {
         switch self {
@@ -104,6 +108,8 @@ public enum PairingError: Error, LocalizedError, Sendable {
         case .fingerprintMismatch: return "TLS identity fingerprint mismatch."
         case .invalidSignature: return "Signed /swarm/status or roster verification failed."
         case .timeout: return "Peer handshake timed out."
+        case .allAddressesFailed(let attempts):
+            return AddressFallbackError.allFailed(attempts: attempts).localizedDescription
         }
     }
 }
@@ -201,6 +207,10 @@ public final class PeerDiscoveryService: @unchecked Sendable {
     private var peerEndpoints: [String: KnownPeerEndpoint] = [:] // nodeID -> endpoint
     /// Alternate paths per peer (previously used endpoints, gossiped/advertised hosts, Bonjour names).
     private var peerCandidates: [String: [PeerPathCandidate]] = [:]
+    /// Explicit user-configured ordered fallback addresses per peer (from private peer-addresses.json).
+    private var peerOrderedAddresses: [String: [String]] = [:]
+    /// Optional local endpoints (e.g. Tailscale MagicDNS name or 100.x IP) advertised to peers during pairing/sync.
+    private var advertisedAlternates: [String] = []
     /// Link type of the path currently in use per peer.
     private var peerActiveLink: [String: LinkType] = [:]
     /// Consecutive confirmations that a more-preferred path is reachable again (anti-flap).
@@ -295,6 +305,40 @@ public final class PeerDiscoveryService: @unchecked Sendable {
 
     public func alternatePaths(for nodeID: String) -> [PeerPathCandidate] {
         lock.withLock { peerCandidates[nodeID] ?? [] }
+    }
+
+    public func setOrderedAddresses(nodeID: String, hosts: [String], port: UInt16) {
+        let normalized = PeerAddressConfig.normalizedAddresses(hosts)
+        lock.withLock {
+            if normalized.isEmpty {
+                self.peerOrderedAddresses.removeValue(forKey: nodeID)
+            } else {
+                self.peerOrderedAddresses[nodeID] = normalized
+            }
+        }
+        if port > 0 {
+            for host in normalized {
+                noteAlternatePath(nodeID: nodeID, host: host, port: port)
+            }
+        }
+    }
+
+    public func orderedAddresses(for nodeID: String) -> [String] {
+        lock.withLock { peerOrderedAddresses[nodeID] ?? [] }
+    }
+
+    public func setAdvertisedAlternateHosts(_ hosts: [String]) {
+        let normalized = PeerAddressConfig.normalizedAddresses(hosts)
+        lock.withLock { self.advertisedAlternates = normalized }
+    }
+
+    public func advertisedAlternateHosts() -> [String] {
+        lock.withLock { self.advertisedAlternates }
+    }
+
+    private func advertisedAlternateHostsOrNil() -> [String]? {
+        let list = advertisedAlternateHosts()
+        return list.isEmpty ? nil : list
     }
 
     public func activeLink(for nodeID: String) -> LinkType? {
@@ -700,7 +744,56 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         }
     }
 
-    public func pairWithHost(host: String, port: UInt16, code: String) async throws -> PairedPeerResult {
+    /// Pairs with a remote peer by trying an ordered list of addresses (e.g. Thunderbolt, LAN, .local, Tailscale).
+    /// First reachable address wins; TLS identity pin verification is independent of which address succeeded.
+    /// All provided addresses are retained as ordered fallback paths for subsequent monitoring/sync.
+    public func pairWithAddresses(
+        hosts: [String],
+        port: UInt16,
+        code: String,
+        perAttemptTimeout: TimeInterval = 3.0
+    ) async throws -> PairedPeerResult {
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedCode.count == 6, trimmedCode.allSatisfy(\.isNumber) else {
+            throw PairingError.invalidCode
+        }
+        let normalized = PeerAddressConfig.normalizedAddresses(hosts)
+        guard !normalized.isEmpty, port > 0 else {
+            throw PairingError.invalidHostOrPort
+        }
+        do {
+            let outcome = try await AddressFallbackRunner.run(
+                addresses: normalized,
+                port: port,
+                perAttemptTimeout: perAttemptTimeout
+            ) { [self] candidateHost, candidatePort, timeout in
+                try await self.pairWithHost(
+                    host: candidateHost,
+                    port: candidatePort,
+                    code: trimmedCode,
+                    timeout: timeout
+                )
+            }
+            setOrderedAddresses(nodeID: outcome.value.node.id, hosts: normalized, port: port)
+            return outcome.value
+        } catch let err as AddressFallbackError {
+            switch err {
+            case .emptyAddressList:
+                throw PairingError.invalidHostOrPort
+            case .attemptTimedOut:
+                throw PairingError.timeout
+            case .allFailed(let attempts):
+                throw PairingError.allAddressesFailed(attempts)
+            }
+        }
+    }
+
+    public func pairWithHost(
+        host: String,
+        port: UInt16,
+        code: String,
+        timeout: TimeInterval = 5.0
+    ) async throws -> PairedPeerResult {
         let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmedCode.count == 6, trimmedCode.allSatisfy(\.isNumber) else {
             throw PairingError.invalidCode
@@ -710,11 +803,12 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             throw PairingError.invalidHostOrPort
         }
 
-        let probe = await LinkProber.probe(host: trimmedHost, port: port, timeoutSeconds: 2.5)
+        let probeTimeout = min(2.5, max(0.5, timeout * 0.5))
+        let probe = await LinkProber.probe(host: trimmedHost, port: port, timeoutSeconds: probeTimeout)
         let params = TLSChannelBuilder.makePSKParameters(sharedSecret: trimmedCode)
         let conn = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(trimmedHost), port: nwPort), using: params)
 
-        try await startConnection(conn, timeout: 5.0)
+        try await startConnection(conn, timeout: timeout)
         defer { conn.cancel() }
 
         let connectedAddress = NumericAddress.text(of: conn.currentPath?.remoteEndpoint)
@@ -761,7 +855,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             nonce: nonce,
             proof: proof,
             signedStatus: mySignedStatus,
-            clusterPSK: myMeshPSK.isEmpty ? nil : myMeshPSK
+            clusterPSK: myMeshPSK.isEmpty ? nil : myMeshPSK,
+            alternateHosts: advertisedAlternateHostsOrNil()
         )
         try await sendMessage(verifyMsg, on: conn)
 
@@ -799,6 +894,12 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             psk: effectivePSK,
             tlsFingerprint: reply.tlsFingerprint
         ))
+        if let peerAlternates = reply.alternateHosts {
+            let replyPort = reply.listeningPort ?? port
+            for altHost in peerAlternates {
+                noteAlternatePath(nodeID: reply.nodeID, host: altHost, port: replyPort)
+            }
+        }
 
         // Verify & import transitive cluster roster if host provided one
         if let signedRoster = reply.signedRoster {
@@ -850,11 +951,40 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         )
     }
 
-    public func fetchSignedStatus(host: String, port: UInt16, code: String, expectedFingerprint: String) async throws -> SignedStatusEnvelope<NodeTelemetrySnapshot> {
+    public func fetchSignedStatus(
+        hosts: [String],
+        port: UInt16,
+        code: String,
+        expectedFingerprint: String,
+        perAttemptTimeout: TimeInterval = 2.5
+    ) async throws -> (host: String, envelope: SignedStatusEnvelope<NodeTelemetrySnapshot>) {
+        let outcome = try await AddressFallbackRunner.run(
+            addresses: hosts,
+            port: port,
+            perAttemptTimeout: perAttemptTimeout
+        ) { [self] candidateHost, candidatePort, timeout in
+            try await self.fetchSignedStatus(
+                host: candidateHost,
+                port: candidatePort,
+                code: code,
+                expectedFingerprint: expectedFingerprint,
+                timeout: timeout
+            )
+        }
+        return (host: outcome.host, envelope: outcome.value)
+    }
+
+    public func fetchSignedStatus(
+        host: String,
+        port: UInt16,
+        code: String,
+        expectedFingerprint: String,
+        timeout: TimeInterval = 4.0
+    ) async throws -> SignedStatusEnvelope<NodeTelemetrySnapshot> {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw PairingError.invalidHostOrPort }
         let params = TLSChannelBuilder.makePSKParameters(sharedSecret: code)
         let conn = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort), using: params)
-        try await startConnection(conn, timeout: 4.0)
+        try await startConnection(conn, timeout: timeout)
         defer { conn.cancel() }
 
         let req = PeerWireMessage(kind: .statusRequest, nodeID: identity.nodeID, tlsFingerprint: identity.tlsFingerprint)
@@ -1090,8 +1220,13 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         }
 
         noteOutgoingFailure(nodeID: endpoint.nodeID)
-        // Current path failed: probe the peer's other known paths, Ethernet first, then Wi-Fi.
-        let fallbacks = LinkFallbackPolicy.orderedFallbackCandidates(candidateList(for: endpoint), excludingHost: endpoint.host)
+        // Current path failed: probe explicit user-ordered addresses first, then discovered alternates (Ethernet -> Wi-Fi -> Tailscale).
+        let fallbacks = LinkFallbackPolicy.orderedCandidatesWithExplicitList(
+            explicitHosts: orderedAddresses(for: endpoint.nodeID),
+            port: endpoint.port,
+            discoveredCandidates: candidateList(for: endpoint),
+            excludingHost: endpoint.host
+        )
         for candidate in fallbacks {
             let attempt = await exchangeWithPeer(
                 host: candidate.host,
@@ -1330,6 +1465,11 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                         psk: effectiveMeshPSK,
                         tlsFingerprint: verifyMsg.tlsFingerprint
                     )
+                    if let joinerAlternates = verifyMsg.alternateHosts {
+                        for altHost in joinerAlternates {
+                            noteAlternatePath(nodeID: verifyMsg.nodeID, host: altHost, port: joinerPort)
+                        }
+                    }
                 }
 
                 // The interface the joiner's connection arrived on, not the route back to it.
@@ -1377,7 +1517,8 @@ public final class PeerDiscoveryService: @unchecked Sendable {
                     listeningPort: lock.withLock { self.listeningPort },
                     signedStatus: signed,
                     signedRoster: signedRoster,
-                    clusterPSK: effectiveMeshPSK
+                    clusterPSK: effectiveMeshPSK,
+                    alternateHosts: advertisedAlternateHostsOrNil()
                 )
                 try? await sendMessage(accept, on: conn)
                 try? await Task.sleep(for: .milliseconds(40))

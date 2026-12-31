@@ -168,6 +168,9 @@ public final class SwarmViewModel {
     public let mlxEngine: MLXRuntimeEngine
     public let resilienceEngine: ResilienceEngine
     public let persistenceStore: FleetPersistenceStore
+    public let addressConfigStore: PeerAddressConfigStore
+    public var localTailscaleEndpoint: String = ""
+    public var tailscaleEndpointStatus: String?
 
     private var telemetryTimer: Timer?
     private var heartbeatCounter: Int = 0
@@ -206,6 +209,11 @@ public final class SwarmViewModel {
     ) {
         self.fixtureMode = useFixtureSwarm
         self.persistenceStore = persistenceStore
+        self.addressConfigStore = PeerAddressConfigStore(
+            configURL: persistenceStore.storeURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("peer-addresses.json")
+        )
         self.autoStartNetworking = autoStartNetworking
         self.selectedTab = initialTab
         self.appearanceStore = AppearanceStore(directory: persistenceStore.storeURL.deletingLastPathComponent())
@@ -220,6 +228,20 @@ public final class SwarmViewModel {
         self.identity = id
         self.localTLSFingerprint = id.shortFingerprint
         self.discovery = PeerDiscoveryService(identity: id)
+        if !useFixtureSwarm {
+            let addrConfig = self.addressConfigStore.load()
+            if let ts = addrConfig.localTailscaleEndpoint, !ts.isEmpty {
+                self.localTailscaleEndpoint = ts
+                self.discovery.setAdvertisedAlternateHosts([ts])
+            }
+            for profile in addrConfig.profiles {
+                self.discovery.setOrderedAddresses(
+                    nodeID: profile.id,
+                    hosts: profile.addresses,
+                    port: profile.defaultPort
+                )
+            }
+        }
         self.telemetryCollector = UserlandTelemetryCollector()
         self.mlxEngine = MLXRuntimeEngine()
         self.resilienceEngine = ResilienceEngine()
@@ -494,7 +516,7 @@ public final class SwarmViewModel {
         let remotes = plan.visibleNodes.filter { !$0.isLocal && $0.lifecycleState != .offline }
         // Offline peers have no path in use, so with none online this Mac's own link is shown.
         let present = Set((remotes.isEmpty ? plan.visibleNodes.filter(\.isLocal) : remotes).map(\.linkType))
-        let ordered: [LinkType] = [.thunderbolt, .ethernet, .wifi]
+        let ordered: [LinkType] = [.thunderbolt, .ethernet, .wifi, .tailscale]
         let filtered = ordered.filter { present.contains($0) }
         if !filtered.isEmpty { return filtered }
         // Never substitute a real link name for a path that is not known.
@@ -859,13 +881,33 @@ public final class SwarmViewModel {
         }
     }
 
+    public func saveLocalTailscaleEndpoint(_ rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        localTailscaleEndpoint = trimmed
+        let alternates = trimmed.isEmpty ? [] : [trimmed]
+        discovery.setAdvertisedAlternateHosts(alternates)
+        guard !fixtureMode else {
+            tailscaleEndpointStatus = trimmed.isEmpty ? "Cleared" : "Saved \(trimmed)"
+            return
+        }
+        var cfg = addressConfigStore.load()
+        cfg.localTailscaleEndpoint = trimmed.isEmpty ? nil : trimmed
+        cfg.updatedAt = Date()
+        do {
+            try addressConfigStore.save(cfg)
+            tailscaleEndpointStatus = trimmed.isEmpty ? "Cleared" : "Saved to peer-addresses.json"
+        } catch {
+            tailscaleEndpointStatus = "Save failed: \(error.localizedDescription)"
+        }
+    }
+
     public func pairManually() {
         pairingErrorMessage = nil
         pairingSuccessMessage = nil
-        let host = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hosts = PeerAddressConfig.parseAddressList(manualHost)
         let code = manualCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty else {
-            pairingErrorMessage = "Enter a peer hostname or IP address (e.g. mac-studio.local)."
+        guard !hosts.isEmpty else {
+            pairingErrorMessage = "Enter one or more peer hostnames/IPs (comma-separated fallback order, e.g. 192.0.2.10, peer.local, peer.example.ts.net)."
             return
         }
         guard let port = UInt16(manualPort.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else {
@@ -881,7 +923,8 @@ public final class SwarmViewModel {
         Task {
             defer { self.isPairingInFlight = false }
             do {
-                let result = try await discovery.pairWithHost(host: host, port: port, code: code)
+                let result = try await discovery.pairWithAddresses(hosts: hosts, port: port, code: code)
+                let winningHost = result.node.hostAddress
                 let remoteEpoch = result.verifiedRoster?.payload.epoch ?? 0
                 let newEpoch = max(self.plan.revision, remoteEpoch) + 1
                 // Unknown stays unknown until a live connection identifies the carrying interface.
@@ -893,7 +936,7 @@ public final class SwarmViewModel {
                     self.clusterID = verifiedRoster.payload.clusterID
                     self.plan = self.plan.merging(roster: verifiedRoster.payload, localNodeID: self.identity.nodeID, forceAdopt: true)
                     if let idx = self.plan.nodes.firstIndex(where: { $0.id == result.node.id }) {
-                        self.plan.nodes[idx].hostAddress = host
+                        self.plan.nodes[idx].hostAddress = winningHost
                         self.plan.nodes[idx].port = port
                         self.plan.nodes[idx].linkType = resolvedLink
                         self.plan.nodes[idx].lifecycleState = .active
@@ -903,7 +946,7 @@ public final class SwarmViewModel {
                     // Coordinator pairing a peer (or re-pairing a previously removed peer):
                     // keep our existing cluster & localNode intact, add/update the peer, bump to max(local, remote) + 1, and gossip!
                     var added = result.node
-                    added.hostAddress = host
+                    added.hostAddress = winningHost
                     added.port = port
                     added.linkType = resolvedLink
                     added.lifecycleState = .active
@@ -920,10 +963,20 @@ public final class SwarmViewModel {
                     plan.revision = newEpoch
                     plan.updatedAt = Date()
                 }
+                if !fixtureMode {
+                    var addrCfg = addressConfigStore.load()
+                    addrCfg.upsertProfile(
+                        id: result.node.id,
+                        displayName: result.node.displayName,
+                        addresses: hosts,
+                        defaultPort: port
+                    )
+                    try? addressConfigStore.save(addrCfg)
+                }
                 persistFleet()
                 broadcastRosterUpdate()
-                pairingSuccessMessage = "Paired \(result.node.displayName) with TLS pin \(result.node.tlsFingerprint.prefix(12))…"
-                appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(resolvedLink.rawValue)")
+                pairingSuccessMessage = "Paired \(result.node.displayName) via \(winningHost) (\(resolvedLink.rawValue)) · TLS pin \(result.node.tlsFingerprint.prefix(12))…"
+                appendFeed(kind: .link, roleTag: "OWNER", message: "TLS-pinned pair succeeded with \(result.node.displayName) via \(winningHost) (\(resolvedLink.rawValue))")
             } catch {
                 // Keep user input intact on error
                 pairingErrorMessage = error.localizedDescription
@@ -1045,6 +1098,7 @@ public final class SwarmViewModel {
             case .thunderbolt: plan.nodes[idx].linkRTTMs = 0.3
             case .ethernet: plan.nodes[idx].linkRTTMs = 0.8
             case .wifi: plan.nodes[idx].linkRTTMs = 3.0
+            case .tailscale: plan.nodes[idx].linkRTTMs = 12.0
             default: break
             }
             changed = true

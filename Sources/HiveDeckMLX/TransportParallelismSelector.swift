@@ -96,6 +96,16 @@ public enum TransportParallelismSelector {
                 summary: "Layer-sharded ring pipeline — only compact hidden-state activations cross each hop.",
                 recommendedModelHint: "Qwen4-35B-A3B"
             )
+        case .tailscale:
+            return TransportParallelismSelection(
+                strategy: .adaptivePipelineWithRemoteDraft,
+                tierLabel: "Tier 3 · Tailscale TLS Pinned",
+                bottleneckLink: .tailscale,
+                rttMs: rttMs,
+                goodputGbps: goodputGbps,
+                summary: "Adaptive pipeline + remote draft/verify over encrypted Tailscale mesh — tolerates cross-subnet RTT.",
+                recommendedModelHint: "Qwen3.8-27B + Qwen3.5-4B"
+            )
         case .wifi, .unknown, .loopback:
             return TransportParallelismSelection(
                 strategy: .adaptivePipelineWithRemoteDraft,
@@ -124,8 +134,9 @@ public enum TransportParallelismSelector {
         // Rank links from slowest (highest bottleneck risk) to fastest: Wi-Fi < Ethernet < TB4 < TB5
         func linkRank(_ n: SwarmNode) -> Int {
             switch n.linkType {
-            case .wifi, .unknown: return 0
-            case .ethernet: return 1
+            case .tailscale: return 0
+            case .wifi, .unknown: return 1
+            case .ethernet: return 2
             case .thunderbolt: return (n.linkGoodputGbps >= 36.0 && n.linkRTTMs <= 0.30) ? 3 : 2
             case .loopback: return 4
             }

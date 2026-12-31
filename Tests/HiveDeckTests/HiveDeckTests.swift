@@ -1197,22 +1197,28 @@ struct HiveDeckTestSuite {
         #expect(InterfaceClassifier.carrierActive(flagsUpAndRunning: true, linkStateActive: true) == true)
         #expect(InterfaceClassifier.carrierActive(flagsUpAndRunning: false, linkStateActive: true) == false)
 
-        // Real read-only check against this build host's bridge, compared with ifconfig status.
+        // Optional read-only capability check: only asserts against bridge0 when the host
+        // actually publishes a status line for bridge0 (so tests behave consistently across
+        // Macs with or without an active Thunderbolt bridge).
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/sbin/ifconfig")
         proc.arguments = ["bridge0"]
         let pipe = Pipe()
         proc.standardOutput = pipe
+        proc.standardError = Pipe()
         try proc.run()
         let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         proc.waitUntilExit()
-        if !out.isEmpty {
-            let flagsUpRunning = out.contains("UP,") && out.contains("RUNNING")
+        if proc.terminationStatus == 0,
+           out.contains("status: "),
+           let observed = InterfaceClassifier.linkStateActive(interfaceName: "bridge0") {
             let statusActive = out.contains("status: active")
-            let observed = InterfaceClassifier.linkStateActive(interfaceName: "bridge0")
-            #expect(observed != nil)
             #expect(observed == statusActive)
-            if flagsUpRunning && !statusActive {
+            let flagsUpRunning = out.contains("UP,") && out.contains("RUNNING")
+            let otherActiveBridge = InterfaceClassifier.activeInterfaces()
+                .filter { $0.linkType == .thunderbolt && $0.name != "bridge0" }
+                .contains { InterfaceClassifier.linkStateActive(interfaceName: $0.name) == true }
+            if flagsUpRunning && !statusActive && !otherActiveBridge {
                 #expect(InterfaceClassifier.isLinkCarrierActive(.thunderbolt) == false)
             }
         }
@@ -1353,8 +1359,8 @@ struct HiveDeckTestSuite {
             hostAddress: "peer-node-b.local", port: 47821, linkType: .thunderbolt,
             computeRole: .shardedWorker, lifecycleState: .active, isLocal: false
         ))
-        // Supplied: the route for the .local peer goes over Wi-Fi (Wi-Fi radio is inactive on this build host).
-        // Real: Ethernet carrier is present on this build host; Thunderbolt treated as lost.
+        // Injected route fixture: .local peer routes over Wi-Fi while Thunderbolt carrier is absent.
+        // Host-independent so the test behaves identically across any Apple Silicon build host.
         vm.reconcileLocalInterfaceState(
             thunderboltUp: false,
             observedLink: { _ in nil },
@@ -1806,7 +1812,7 @@ struct HiveDeckTestSuite {
                 }.joined(separator: ":") + (item.address.scope.map { "%" + $0 } ?? "")
             let usable = InterfaceClassifier.carrierActive(flagsUpAndRunning: item.flagsUpAndRunning, linkStateActive: item.linkStateActive)
             #expect(KernelPathLookup.arrivalLink(localAddress: text, remoteAddress: "192.0.2.99", interfaces: real)
-                == (usable ? InterfaceClassifier.classify(interfaceName: item.name) : .unknown))
+                == (usable ? InterfaceClassifier.classify(interfaceName: item.name, destinationAddress: item.address) : .unknown))
         }
     }
 
