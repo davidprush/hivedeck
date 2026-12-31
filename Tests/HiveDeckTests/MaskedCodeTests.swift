@@ -102,4 +102,67 @@ struct MaskedCodeTests {
         try await Task.sleep(nanoseconds: 900_000_000)
         #expect(pb2.string(forType: .string) == "later copy")
     }
+
+    @Test("A copied code is cleared after the delay even if the Settings view and its model are gone")
+    func clipboardClearedAfterModelReleased() async throws {
+        let pb = freshPasteboard()
+        weak var weakModel: MaskedCodeModel?
+        do {
+            let m = MaskedCodeModel(pasteboard: pb, clipboardDelay: 0.4)
+            weakModel = m
+            m.copy("123456")
+        }
+        #expect(weakModel == nil)
+        #expect(pb.string(forType: .string) == "123456")
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        #expect(pb.string(forType: .string) == nil)
+    }
+
+    @Test("Quitting clears a pending copied code that is still ours, even after the model is gone")
+    func clipboardClearedOnQuit() async throws {
+        let pb = freshPasteboard()
+        do {
+            let m = MaskedCodeModel(pasteboard: pb, clipboardDelay: 600)
+            m.copy("123456")
+        }
+        #expect(pb.string(forType: .string) == "123456")
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApp)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(pb.string(forType: .string) == nil)
+    }
+
+    @Test("After the model is gone, a newer clipboard item is left alone by the timer and by quit")
+    func newerClipboardItemLeftAlone() async throws {
+        let pb = freshPasteboard()
+        do {
+            let m = MaskedCodeModel(pasteboard: pb, clipboardDelay: 0.4)
+            m.copy("123456")
+        }
+        pb.clearContents()
+        pb.setString("later copy", forType: .string)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        #expect(pb.string(forType: .string) == "later copy")
+
+        let pb2 = freshPasteboard()
+        do {
+            let m = MaskedCodeModel(pasteboard: pb2, clipboardDelay: 600)
+            m.copy("123456")
+        }
+        pb2.clearContents()
+        pb2.setString("later copy", forType: .string)
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApp)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(pb2.string(forType: .string) == "later copy")
+
+        // Same text copied again later is still a newer item (change count differs), so it stays.
+        let pb3 = freshPasteboard()
+        do {
+            let m = MaskedCodeModel(pasteboard: pb3, clipboardDelay: 0.4)
+            m.copy("123456")
+        }
+        pb3.clearContents()
+        pb3.setString("123456", forType: .string)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        #expect(pb3.string(forType: .string) == "123456")
+    }
 }

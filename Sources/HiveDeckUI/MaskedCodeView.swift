@@ -24,9 +24,6 @@ public final class MaskedCodeModel: ObservableObject {
     public let clipboardDelay: TimeInterval
     private let pasteboard: NSPasteboard
     private var hideTask: Task<Void, Never>?
-    private var clearTask: Task<Void, Never>?
-    private var copiedChangeCount: Int?
-    private var copiedText: String?
 
     public init(pasteboard: NSPasteboard = .general,
                 revealDuration: TimeInterval = MaskedCodeModel.revealSeconds,
@@ -90,24 +87,75 @@ public final class MaskedCodeModel: ObservableObject {
         pasteboard.declareTypes([.string, Self.concealedType], owner: nil)
         let ok = pasteboard.setString(code, forType: .string)
         pasteboard.setString("", forType: Self.concealedType)
-        copiedChangeCount = pasteboard.changeCount
-        copiedText = code
-        clearTask?.cancel()
-        let delay = clipboardDelay
-        clearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            self?.clearClipboardIfStillOurs()
-        }
+        MaskedCodeClipboard.shared.schedule(pasteboard: pasteboard, changeCount: pasteboard.changeCount,
+                                            text: code, delay: clipboardDelay)
         return ok
     }
 
     /// Clears the clipboard only if nothing else has been copied since.
     public func clearClipboardIfStillOurs() {
-        defer { copiedChangeCount = nil; copiedText = nil }
-        guard let count = copiedChangeCount, pasteboard.changeCount == count,
-              pasteboard.string(forType: .string) == copiedText else { return }
+        MaskedCodeClipboard.shared.clearAllPending()
+    }
+}
+
+/// Pending concealed copies, kept outside any view or model so cleanup still runs
+/// after the Settings view (and its @StateObject model) is removed, for example on a tab change.
+/// Each entry remembers the pasteboard, its change count and the copied text, and clears the
+/// pasteboard only while both still match, so a newer clipboard item is left alone.
+@MainActor
+public final class MaskedCodeClipboard {
+    public static let shared = MaskedCodeClipboard()
+
+    struct Pending {
+        let pasteboard: NSPasteboard
+        let changeCount: Int
+        let text: String
+        var task: Task<Void, Never>?
+    }
+
+    private var pending: [UUID: Pending] = [:]
+    private var quitObserver: NSObjectProtocol?
+
+    public var pendingCount: Int { pending.count }
+
+    /// Registers the quit observer once, for the life of the process.
+    func observeQuit() {
+        guard quitObserver == nil else { return }
+        quitObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { MaskedCodeClipboard.shared.clearAllPending() }
+        }
+    }
+
+    func schedule(pasteboard: NSPasteboard, changeCount: Int, text: String, delay: TimeInterval) {
+        observeQuit()
+        let id = UUID()
+        pending[id] = Pending(pasteboard: pasteboard, changeCount: changeCount, text: text, task: nil)
+        // Strong captures only: nothing here depends on the model still existing.
+        let task = Task { @MainActor [pasteboard, changeCount, text] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            MaskedCodeClipboard.clearIfStillOurs(pasteboard: pasteboard, changeCount: changeCount, text: text)
+            MaskedCodeClipboard.shared.pending[id] = nil
+        }
+        pending[id]?.task = task
+    }
+
+    static func clearIfStillOurs(pasteboard: NSPasteboard, changeCount: Int, text: String) {
+        guard pasteboard.changeCount == changeCount,
+              pasteboard.string(forType: .string) == text else { return }
         pasteboard.clearContents()
+    }
+
+    /// Quit: clear every pending copy that is still ours, right away.
+    public func clearAllPending() {
+        let entries = pending
+        pending.removeAll()
+        for (_, p) in entries {
+            p.task?.cancel()
+            Self.clearIfStillOurs(pasteboard: p.pasteboard, changeCount: p.changeCount, text: p.text)
+        }
     }
 }
 
