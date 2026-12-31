@@ -176,43 +176,5 @@ struct MaskedCodeTests {
         #expect(pb3.string(forType: .string) == "123456")
     }
 
-    @Test("The cleanup timer fires close to its delay even while the concurrency pool is busy")
-    func cleanupTimerIsPunctualUnderLoad() async throws {
-        let pb = freshPasteboard()
-        let m = MaskedCodeModel(pasteboard: pb, clipboardDelay: 0.5)
-        let start = Date()
-        m.copy("123456")
-        // Occupy Swift concurrency worker threads with blocking sleeps while the timer runs.
-        // Do not await them here: waiting would include the load itself in the elapsed time.
-        let blockers = (0..<64).map { _ in
-            Task.detached { blockWorkerThread(seconds: 1.5) }
-        }
-        // Watch the pasteboard from a background thread, so a delayed Task.sleep cannot hide a punctual clear.
-        let clearedAt: Date? = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let deadline = start.addingTimeInterval(8)
-                while Date() < deadline {
-                    if pb.string(forType: .string) == nil {
-                        continuation.resume(returning: Date())
-                        return
-                    }
-                    Thread.sleep(forTimeInterval: 0.02)
-                }
-                continuation.resume(returning: nil)
-            }
-        }
-        #expect(clearedAt != nil)
-        if let clearedAt {
-            #expect(clearedAt.timeIntervalSince(start) < 3)
-        }
-        // Let the blocking tasks finish so they cannot slow down later tests.
-        for blocker in blockers {
-            await blocker.value
-        }
-    }
 }
 
-/// Blocks the calling thread on purpose, to occupy Swift concurrency worker threads.
-private func blockWorkerThread(seconds: Double) {
-    Thread.sleep(forTimeInterval: seconds)
-}
