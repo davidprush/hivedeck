@@ -110,11 +110,12 @@ public final class MaskedCodeClipboard {
         let pasteboard: NSPasteboard
         let changeCount: Int
         let text: String
-        var task: Task<Void, Never>?
+        var timer: DispatchSourceTimer?
     }
 
     private var pending: [UUID: Pending] = [:]
     private var quitObserver: NSObjectProtocol?
+    private static let timerQueue = DispatchQueue(label: "masked-code-clipboard-timer", qos: .utility)
 
     public var pendingCount: Int { pending.count }
 
@@ -122,24 +123,42 @@ public final class MaskedCodeClipboard {
     func observeQuit() {
         guard quitObserver == nil else { return }
         quitObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
         ) { _ in
-            MainActor.assumeIsolated { MaskedCodeClipboard.shared.clearAllPending() }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { MaskedCodeClipboard.shared.clearAllPending() }
+            } else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { MaskedCodeClipboard.shared.clearAllPending() }
+                }
+            }
         }
     }
 
+    /// The delay runs on a dispatch timer on a background queue, not on a Swift concurrency task.
+    /// Under heavy load, Task.sleep continuations were measured resuming seconds late (a 0.4 s delay
+    /// took up to 2.7 s), which delayed the clear. The clear itself runs on the main queue.
     func schedule(pasteboard: NSPasteboard, changeCount: Int, text: String, delay: TimeInterval) {
         observeQuit()
         let id = UUID()
-        pending[id] = Pending(pasteboard: pasteboard, changeCount: changeCount, text: text, task: nil)
-        // Strong captures only: nothing here depends on the model still existing.
-        let task = Task { @MainActor [pasteboard, changeCount, text] in
-            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            MaskedCodeClipboard.clearIfStillOurs(pasteboard: pasteboard, changeCount: changeCount, text: text)
-            MaskedCodeClipboard.shared.pending[id] = nil
+        pending[id] = Pending(pasteboard: pasteboard, changeCount: changeCount, text: text, timer: nil)
+        let timer = DispatchSource.makeTimerSource(flags: [], queue: Self.timerQueue)
+        timer.schedule(deadline: .now() + max(0, delay), leeway: .milliseconds(50))
+        // @Sendable keeps this handler off the main actor: it runs on the timer's background queue.
+        let handler: @Sendable () -> Void = {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { MaskedCodeClipboard.shared.fire(id) }
+            }
         }
-        pending[id]?.task = task
+        timer.setEventHandler(handler: handler)
+        pending[id]?.timer = timer
+        timer.resume()
+    }
+
+    private func fire(_ id: UUID) {
+        guard let p = pending.removeValue(forKey: id) else { return }
+        p.timer?.cancel()
+        Self.clearIfStillOurs(pasteboard: p.pasteboard, changeCount: p.changeCount, text: p.text)
     }
 
     static func clearIfStillOurs(pasteboard: NSPasteboard, changeCount: Int, text: String) {
@@ -153,9 +172,15 @@ public final class MaskedCodeClipboard {
         let entries = pending
         pending.removeAll()
         for (_, p) in entries {
-            p.task?.cancel()
+            p.timer?.cancel()
             Self.clearIfStillOurs(pasteboard: p.pasteboard, changeCount: p.changeCount, text: p.text)
         }
+    }
+
+    /// Test support: forget pending copies and cancel their timers without touching any pasteboard.
+    func resetForTesting() {
+        for (_, p) in pending { p.timer?.cancel() }
+        pending.removeAll()
     }
 }
 

@@ -3,6 +3,7 @@
 All notable changes to HiveDeck are documented in this file.
 
 ## [2.3.1] - 2026-12-30 (Build 219)
+- Build 221: the 60 second clipboard clear uses a dispatch timer, so it stays on time when the app is busy. Clipboard tests poll and use private pasteboards.
 - Build 220: a copied Settings code is now cleared from the clipboard after 60 seconds, or on quit, even after leaving Settings.
 ### Changed
 - Settings: this Mac's 6-digit pairing code on the Pair a New Mac card is masked by default. Reveal asks "Show this code?" first, and a revealed code hides again after 30 seconds or when the window loses focus, the tab changes, or the app quits. Copy works while masked; the clipboard copy is marked concealed and cleared after 60 seconds. The Pair a Mac sheet is unchanged.
