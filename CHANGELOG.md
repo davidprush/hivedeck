@@ -2,6 +2,15 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.4.0] - 2027-01-01 (Build 222)
+### Changed
+- Restyled HiveDeck to the Scintora 1.2.1 interface standard (UI-only):
+  - Hand-built AppKit main window (NSWindow with .fullSizeContentView, transparent titlebar, isOpaque = false, clear background) and four-surface behind-window blur (.underWindowBackground, .titlebar, .sidebar, .popover) following active window state.
+  - Exact Scintora Light/Dark tokens (bar, side, field, borders 0.13/0.11, muted #98989d/#6e6e73, corners 12/7), keeping HUDdy and HUDdy Slate themes solid.
+  - Custom AppKit menu bar in Scintora's order (HiveDeck, Swarm, Edit, View, Window) with main-page-only Top Bar hide and Expand Fleet actions.
+  - 17 pt header logo and name, muted Scintora status bar, Scintora 3-step Pair a Mac sheet (Find, Compare, Allow), and mini switches for Fleet resilience roles and Settings toggles.
+  - Masked both the 6-digit pairing code and TLS fingerprint in Settings with Reveal confirmation, 30 s auto-hide, immediate hide on focus loss/page change/quit, VoiceOver "hidden", and Concealed + Transient clipboard copy with 60 s auto-clear.
+
 ## [2.3.1] - 2026-12-31 (Build 221)
 ### Changed
 - Build 219: Settings shows this Mac's 6-digit pairing code on the Pair a New Mac card masked by default. Reveal asks "Show this code?" first, and a revealed code hides again after 30 seconds or when the window loses focus, the tab changes, or the app quits. Copy works while masked; the clipboard copy is marked concealed and cleared after 60 seconds. The Pair a Mac sheet is unchanged.

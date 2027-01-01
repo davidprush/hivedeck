@@ -4,20 +4,37 @@ import HiveDeckCore
 
 public struct HiveDeckRootView: View {
     @Bindable var vm: SwarmViewModel
+    public let inlineSheetsForSnapshot: Bool
     @State private var windowWidth: CGFloat = 1440
+    @State private var windowHeight: CGFloat = 960
     @State private var sideways = SidewaysRows()
 
-    public init(vm: SwarmViewModel) {
+    public init(vm: SwarmViewModel, inlineSheetsForSnapshot: Bool = false) {
         self.vm = vm
+        self.inlineSheetsForSnapshot = inlineSheetsForSnapshot
     }
 
     public var body: some View {
         let p = vm.palette
         VStack(spacing: 0) {
-            headerBar(p: p)
-            Divider().overlay(p.border)
+            if vm.effectiveShowsTopBar {
+                VStack(spacing: 0) {
+                    if windowHeight >= 660 {
+                        Text("HiveDeck — \(vm.selectedTab.chromeTitle)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 31)
+                    }
+                    headerBar(p: p)
+                }
+                .background(SuiteBacking(.bar))
+                .overlay(alignment: .bottom) { p.border.frame(height: p.hairline) }
+            }
             statusStrip(p: p)
-            Divider().overlay(p.border)
+                .padding(.leading, vm.effectiveShowsTopBar ? 0 : 76)
+                .background(SuiteBacking(.bar))
+                .overlay(alignment: .bottom) { p.border.frame(height: p.hairline) }
 
             // The new Dark and Light looks show the notice inside the status strip, so it never takes height from the page.
             if let banner = vm.statusBanner, !p.isNative {
@@ -84,30 +101,33 @@ public struct HiveDeckRootView: View {
                     )
                     .frame(minWidth: 300, idealWidth: p.isNative && windowWidth < 1020 ? 300 : 360, maxWidth: p.isNative && windowWidth < 1020 ? 300 : 390)
                     .padding(12)
-                    .background(p.surface)
+                    .background(SuiteBacking(.side))
                     .transition(.move(edge: .trailing))
                 }
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
-        .background { WindowBackdrop(palette: p) }
-        .toolbarBackground(p.isNative ? .hidden : .automatic, for: .windowToolbar)
-        .foregroundStyle(p.textPrimary)
-        .sheet(isPresented: $vm.showPairingSheet) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Pair a Mac (6-Digit TLS-Pinned Code)")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(p.textPrimary)
-                    Spacer()
-                    Button("Close") { vm.showPairingSheet = false }
-                        .buttonStyle(.bordered)
+        .animation(.easeInOut(duration: 0.16), value: vm.showsTopBar)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { windowWidth = $0.width; windowHeight = $0.height }
+        .background(SuiteBacking(.window))
+        .background(SuiteWindowLook(dark: p.isDark, native: p.isNative))
+        .overlay {
+            if inlineSheetsForSnapshot && vm.showPairingSheet {
+                ZStack {
+                    Color.black.opacity(p.isDark ? 0.45 : 0.25)
+                    PairMacSheetView(vm: vm)
                 }
-                PairingCardPanel(vm: vm)
             }
-            .padding(18)
-            .frame(minWidth: 560, minHeight: 420)
-            .background(p.bg)
+        }
+        .toolbarBackgroundVisibility(p.isNative ? .hidden : .automatic, for: .windowToolbar)
+        .preferredColorScheme(p.isDark ? .dark : .light)
+        .foregroundStyle(p.textPrimary)
+        .ignoresSafeArea()
+        .environment(\.suitePalette, p)
+        .environment(\.suiteAwake, inlineSheetsForSnapshot)
+        .sheet(isPresented: Binding(get: { !inlineSheetsForSnapshot && vm.showPairingSheet }, set: { vm.showPairingSheet = $0 })) {
+            PairMacSheetView(vm: vm)
+                .environment(\.suitePalette, p)
+                .environment(\.suiteAwake, false)
         }
         .alert(item: $vm.pendingPreview) { preview in
             Alert(
@@ -131,15 +151,15 @@ public struct HiveDeckRootView: View {
                     vm.selectedTab = tab
                 } label: {
                     if p.isNative {
-                        Text(p.label(tab.rawValue))
-                            .font(.system(size: compact ? 11 : 12, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? Color.white : p.textPrimary)
+                        Text(tab.chromeTitle)
+                            .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                            .foregroundStyle(active ? p.onPrimary : p.textSecondary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, compact ? 7 : 9)
-                            .padding(.vertical, 5)
-                            .background(active ? p.blue : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                            .contentShape(Rectangle())
+                            .padding(.horizontal, compact ? 8 : 11)
+                            .frame(height: 26)
+                            .background(active ? p.blue : Color.clear, in: RoundedRectangle(cornerRadius: p.controlRadius))
+                            .contentShape(RoundedRectangle(cornerRadius: p.controlRadius))
                     } else {
                         VStack(spacing: 3) {
                             Text(tab.rawValue)
@@ -171,7 +191,7 @@ public struct HiveDeckRootView: View {
             ZStack {
                 HStack(spacing: 14) {
                     HStack(spacing: 10) {
-                        if p.isNative { appIcon(size: 34) }
+                        if p.isNative { appIcon(size: 17) }
                         VStack(alignment: .leading, spacing: 1) {
                             if !p.isNative {
                                 HStack(spacing: 5) {
@@ -183,7 +203,7 @@ public struct HiveDeckRootView: View {
                                 }
                             }
                             Text("HiveDeck")
-                                .font(.system(size: 19, weight: .bold))
+                                .font(.system(size: 17, weight: .bold))
                                 .foregroundStyle(p.textPrimary)
                             Text("MLX swarm control · native SwiftUI · standalone")
                                 .font(.system(size: 10, design: p.mono))
@@ -220,9 +240,9 @@ public struct HiveDeckRootView: View {
             // New Dark and Light in narrow windows: one row, so the Fleet page has the height to show every band.
             if p.isNative {
                 HStack(spacing: 8) {
-                    appIcon(size: 22)
+                    appIcon(size: 17)
                     Text("HiveDeck")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(p.textPrimary)
                         .fixedSize()
                     navTabsRow(p: p, compact: true)
@@ -241,9 +261,9 @@ public struct HiveDeckRootView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     HStack(spacing: 8) {
-                        if p.isNative { appIcon(size: 22) } else { Circle().fill(p.green).frame(width: 6, height: 6) }
+                        if p.isNative { appIcon(size: 17) } else { Circle().fill(p.green).frame(width: 6, height: 6) }
                         Text("HiveDeck")
-                            .font(.system(size: 16, weight: .bold))
+                            .font(.system(size: 17, weight: .bold))
                             .foregroundStyle(p.textPrimary)
                         if !p.isNative {
                             Text("HIVEDECK · LIVE")
@@ -265,7 +285,7 @@ public struct HiveDeckRootView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
         }
-        .background(p.isNative ? Color.clear : p.surface)
+        .background(Color.clear)
     }
 
     private func chatDrawerButton(p: HiveDeckPalette, compact: Bool) -> some View {
@@ -278,33 +298,17 @@ public struct HiveDeckRootView: View {
                 Image(systemName: vm.isChatDrawerOpen ? "sidebar.right" : "bubble.left.and.bubble.right")
                     .font(.system(size: compact ? 9.5 : 10.5))
                 Text(vm.isChatDrawerOpen ? "Hide Chat" : "Chat Drawer")
-                    .font(.system(size: compact ? 10 : 11, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
             }
-            .foregroundStyle(vm.isChatDrawerOpen ? .white : p.textPrimary)
-            .padding(.horizontal, compact ? 8 : 10)
-            .padding(.vertical, compact ? 5 : 6)
-            .background(vm.isChatDrawerOpen ? p.teal.opacity(0.85) : p.card, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(vm.isChatDrawerOpen ? p.teal : p.border, lineWidth: p.hairline))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SuitePush(strong: vm.isChatDrawerOpen, compact: compact))
     }
 
     private func pairMacButton(p: HiveDeckPalette, compact: Bool) -> some View {
-        Button {
+        Button(compact ? "Pair a Mac" : "Pair a Mac…") {
+            vm.pairSheetStep = .find
             vm.showPairingSheet = true
-        } label: {
-            Text(compact ? "+ Pair Mac" : "+ Pair Mac (6-Digit Code)")
-                .font(.system(size: compact ? 10 : 11, weight: .bold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.white)
-                .padding(.horizontal, compact ? 9 : 12)
-                .padding(.vertical, compact ? 5 : 6)
-                .background(p.blue, in: RoundedRectangle(cornerRadius: 6))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SuitePush(strong: true, compact: compact))
     }
 
     private func statusStrip(p: HiveDeckPalette) -> some View {
@@ -366,7 +370,7 @@ public struct HiveDeckRootView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 5)
         }
-        .background(p.isNative ? Color.clear : p.bg)
+        .background(Color.clear)
     }
 
     private func nativeNotice(_ banner: String, p: HiveDeckPalette) -> some View {
@@ -395,43 +399,40 @@ public struct HiveDeckRootView: View {
 
     private func swarmStatePill(stateColor: Color, p: HiveDeckPalette) -> some View {
         HStack(spacing: 5) {
-            Text(p.label("SWARM"))
-                .font(.system(size: 9, weight: .semibold, design: p.mono))
-                .foregroundStyle(p.textMuted)
+            Text(p.isNative ? "SWARM" : "SWARM")
+                .font(.system(size: 10, weight: .bold, design: p.mono))
+                .foregroundStyle(p.textSecondary)
             Circle().fill(stateColor).frame(width: 6, height: 6)
-            Text(p.label(vm.plan.swarmState.rawValue))
-                .font(.system(size: 9.5, weight: .bold, design: p.mono))
-                .foregroundStyle(stateColor)
+            Text(p.isNative ? p.label(vm.plan.swarmState.rawValue).lowercased() : vm.plan.swarmState.rawValue)
+                .font(.system(size: 11, weight: p.isNative ? .regular : .bold, design: p.mono))
+                .foregroundStyle(p.isNative ? p.textMuted : stateColor)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .modifier(StatusPill(palette: p, vertical: 5, stroke: stateColor.opacity(0.45), nativeFill: stateColor.opacity(0.14)))
     }
 
     private func modelPill(shortModel: String, p: HiveDeckPalette) -> some View {
         HStack(spacing: 5) {
-            Text(p.label("MODEL"))
-                .font(.system(size: 9, weight: .semibold, design: p.mono))
-                .foregroundStyle(p.textMuted)
+            Text("MODEL")
+                .font(.system(size: 10, weight: .bold, design: p.mono))
+                .foregroundStyle(p.textSecondary)
             Text(shortModel)
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(p.textPrimary)
+                .font(.system(size: 11, weight: p.isNative ? .regular : .bold))
+                .foregroundStyle(p.isNative ? p.textMuted : p.textPrimary)
                 .lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .modifier(StatusPill(palette: p, vertical: 5, stroke: p.border))
     }
 
     private func distributedPill(p: HiveDeckPalette) -> some View {
         HStack(spacing: 5) {
             Text("MLX")
-                .font(.system(size: 9, weight: .semibold, design: p.mono))
-                .foregroundStyle(p.textMuted)
-            Text("\(vm.plan.distributionMode.rawValue) · \(vm.plan.shardCount)s")
                 .font(.system(size: 10, weight: .bold, design: p.mono))
-                .foregroundStyle(p.textPrimary)
+                .foregroundStyle(p.textSecondary)
+            Text("\(vm.plan.distributionMode.rawValue) · \(vm.plan.shardCount)s")
+                .font(.system(size: 11, weight: p.isNative ? .regular : .bold, design: p.mono))
+                .foregroundStyle(p.isNative ? p.textMuted : p.textPrimary)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .modifier(StatusPill(palette: p, vertical: 5, stroke: p.border))
     }
 
     private func linksPill(p: HiveDeckPalette, compact: Bool) -> some View {
@@ -449,23 +450,23 @@ public struct HiveDeckRootView: View {
 
     private func decodeAndGPUSummary(p: HiveDeckPalette, showBars: Bool) -> some View {
         HStack(spacing: 10) {
-            VStack(alignment: .trailing, spacing: 0) {
-                Text(p.label("SWARM DECODE"))
-                    .font(.system(size: 8, weight: .semibold, design: p.mono))
-                    .foregroundStyle(p.textMuted)
+            HStack(spacing: 5) {
+                Text("DECODE")
+                    .font(.system(size: 10, weight: .bold, design: p.mono))
+                    .foregroundStyle(p.textSecondary)
                 Text(String(format: "%.1f tok/s", vm.plan.totalDecodeTokPerSec))
-                    .font(.system(size: 11.5, weight: .bold, design: p.mono))
-                    .foregroundStyle(p.textPrimary)
+                    .font(.system(size: 11, weight: p.isNative ? .regular : .bold, design: p.mono))
+                    .foregroundStyle(p.isNative ? p.textMuted : p.textPrimary)
             }
             .fixedSize(horizontal: true, vertical: false)
 
-            VStack(alignment: .trailing, spacing: 0) {
-                Text(p.label("AVG GPU"))
-                    .font(.system(size: 8, weight: .semibold, design: p.mono))
-                    .foregroundStyle(p.textMuted)
+            HStack(spacing: 5) {
+                Text("AVG GPU")
+                    .font(.system(size: 10, weight: .bold, design: p.mono))
+                    .foregroundStyle(p.textSecondary)
                 Text(String(format: "%.0f%%", vm.plan.averageGPUPercent))
-                    .font(.system(size: 11.5, weight: .bold, design: p.mono))
-                    .foregroundStyle(p.textPrimary)
+                    .font(.system(size: 11, weight: p.isNative ? .regular : .bold, design: p.mono))
+                    .foregroundStyle(p.isNative ? p.textMuted : p.textPrimary)
             }
             .fixedSize(horizontal: true, vertical: false)
 

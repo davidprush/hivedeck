@@ -2,19 +2,20 @@ import SwiftUI
 import AppKit
 import Combine
 
-// Copied into this app for the Scintora interface standard, phase 2 (Settings code concealment).
+// Copied into this app for the Scintora interface standard (Settings code & fingerprint concealment).
 // Self-contained: no package dependency.
 
-/// Rules for a connection or pairing code shown in Settings.
+/// Rules for a connection or pairing code (or TLS fingerprint) shown in Settings.
 /// Masked by default. Reveal asks "Show this code?" first. A revealed code hides again
 /// after 30 seconds, and at once on window focus loss, page or tab change, or quit.
-/// Copy works while masked; the clipboard item is marked concealed and cleared after 60 seconds
-/// if it is still the copy this control made.
+/// Copy works while masked; the clipboard item is marked concealed and transient, and cleared
+/// after 60 seconds if it is still the copy this control made.
 @MainActor
 public final class MaskedCodeModel: ObservableObject {
     public static let revealSeconds: TimeInterval = 30
     public static let clipboardSeconds: TimeInterval = 60
     public static let concealedType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+    public static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     public static let maskCharacter = "\u{2022}"
 
     @Published public private(set) var isRevealed = false
@@ -80,13 +81,14 @@ public final class MaskedCodeModel: ObservableObject {
         isRevealed ? code.map(String.init).joined(separator: " ") : "hidden"
     }
 
-    /// Copies the code even while it is masked, marked as concealed for clipboard managers.
+    /// Copies the code even while it is masked, marked as concealed and transient for clipboard managers.
     @discardableResult
     public func copy(_ code: String) -> Bool {
         pasteboard.clearContents()
-        pasteboard.declareTypes([.string, Self.concealedType], owner: nil)
+        pasteboard.declareTypes([.string, Self.concealedType, Self.transientType], owner: nil)
         let ok = pasteboard.setString(code, forType: .string)
         pasteboard.setString("", forType: Self.concealedType)
+        pasteboard.setString("", forType: Self.transientType)
         MaskedCodeClipboard.shared.schedule(pasteboard: pasteboard, changeCount: pasteboard.changeCount,
                                             text: code, delay: clipboardDelay)
         return ok
@@ -100,8 +102,6 @@ public final class MaskedCodeModel: ObservableObject {
 
 /// Pending concealed copies, kept outside any view or model so cleanup still runs
 /// after the Settings view (and its @StateObject model) is removed, for example on a tab change.
-/// Each entry remembers the pasteboard, its change count and the copied text, and clears the
-/// pasteboard only while both still match, so a newer clipboard item is left alone.
 @MainActor
 public final class MaskedCodeClipboard {
     public static let shared = MaskedCodeClipboard()
@@ -119,7 +119,6 @@ public final class MaskedCodeClipboard {
 
     public var pendingCount: Int { pending.count }
 
-    /// Registers the quit observer once, for the life of the process.
     func observeQuit() {
         guard quitObserver == nil else { return }
         quitObserver = NotificationCenter.default.addObserver(
@@ -135,16 +134,12 @@ public final class MaskedCodeClipboard {
         }
     }
 
-    /// The delay runs on a dispatch timer on a background queue, not on a Swift concurrency task.
-    /// Under heavy load, Task.sleep continuations were measured resuming seconds late (a 0.4 s delay
-    /// took up to 2.7 s), which delayed the clear. The clear itself runs on the main queue.
     func schedule(pasteboard: NSPasteboard, changeCount: Int, text: String, delay: TimeInterval) {
         observeQuit()
         let id = UUID()
         pending[id] = Pending(pasteboard: pasteboard, changeCount: changeCount, text: text, timer: nil)
         let timer = DispatchSource.makeTimerSource(flags: [], queue: Self.timerQueue)
         timer.schedule(deadline: .now() + max(0, delay), leeway: .milliseconds(50))
-        // @Sendable keeps this handler off the main actor: it runs on the timer's background queue.
         let handler: @Sendable () -> Void = {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { MaskedCodeClipboard.shared.fire(id) }
@@ -167,7 +162,6 @@ public final class MaskedCodeClipboard {
         pasteboard.clearContents()
     }
 
-    /// Quit: clear every pending copy that is still ours, right away.
     public func clearAllPending() {
         let entries = pending
         pending.removeAll()
@@ -177,7 +171,6 @@ public final class MaskedCodeClipboard {
         }
     }
 
-    /// Test support: forget pending copies and cancel their timers without touching any pasteboard.
     func resetForTesting() {
         for (_, p) in pending { p.timer?.cancel() }
         pending.removeAll()
@@ -185,15 +178,16 @@ public final class MaskedCodeClipboard {
 }
 
 public enum MaskedCodeStyle {
-    /// One line of text, as OpsDeck shows its code.
+    /// One line of text (e.g. TLS fingerprint or inline code).
     case plain
-    /// One box per digit, as HiveDeck shows its code.
+    /// One box per digit, as HiveDeck shows its 6-digit code.
     case digitBoxes
 }
 
-/// A Settings code that stays hidden until the user confirms Reveal.
+/// A Settings code or fingerprint that stays hidden until the user confirms Reveal.
 public struct MaskedCodeView: View {
     let code: String
+    let label: String
     let style: MaskedCodeStyle
     let fontSize: CGFloat
     let fontDesign: Font.Design
@@ -211,6 +205,7 @@ public struct MaskedCodeView: View {
     @State private var copiedNote = false
 
     public init(code: String,
+                label: String = "Pairing code",
                 style: MaskedCodeStyle = .plain,
                 fontSize: CGFloat,
                 fontDesign: Font.Design = .monospaced,
@@ -224,6 +219,7 @@ public struct MaskedCodeView: View {
                 compact: Bool = false,
                 model: MaskedCodeModel? = nil) {
         self.code = code
+        self.label = label
         self.style = style
         self.fontSize = fontSize
         self.fontDesign = fontDesign
@@ -242,7 +238,7 @@ public struct MaskedCodeView: View {
         Group {
             switch style {
             case .plain:
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
                     codeText
                     controls
                 }
@@ -258,14 +254,13 @@ public struct MaskedCodeView: View {
             Button("Show") { model.confirmReveal() }
             Button("Cancel", role: .cancel) { model.cancelReveal() }
         } message: {
-            Text("The code hides again after 30 seconds, or when this window loses focus.")
+            Text("It hides again after 30 seconds, or when this window loses focus.")
         }
         .onChange(of: code) { _, _ in model.hide() }
         .onDisappear { model.pageChanged() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             guard model.isRevealed || model.isConfirming else { return }
             guard let lost = note.object as? NSWindow else { return }
-            // A confirmation sheet taking key focus is not the user leaving the window.
             if lost.isSheet { return }
             if let host = hostWindow, lost !== host, lost.sheetParent !== host { return }
             if NSApp.keyWindow?.sheetParent === hostWindow, hostWindow != nil { return }
@@ -281,11 +276,12 @@ public struct MaskedCodeView: View {
 
     private var codeText: some View {
         Text(model.displayText(for: code))
-            .font(.system(size: fontSize, weight: .bold, design: fontDesign))
+            .font(.system(size: fontSize, weight: .semibold, design: fontDesign))
             .foregroundStyle(textColor)
             .lineLimit(1)
+            .truncationMode(.middle)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Pairing code")
+            .accessibilityLabel(label)
             .accessibilityValue(model.accessibilityValue(for: code))
     }
 
@@ -301,34 +297,27 @@ public struct MaskedCodeView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Pairing code")
+        .accessibilityLabel(label)
         .accessibilityValue(model.accessibilityValue(for: code))
     }
 
     private var controls: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             if model.isRevealed {
-                smallButton("Hide") { model.hide() }
+                Button("Hide") { model.hide() }
+                    .buttonStyle(SuitePush(compact: compact))
             } else {
-                smallButton("Reveal\u{2026}") { model.requestReveal() }
+                Button("Reveal\u{2026}") { model.requestReveal() }
+                    .buttonStyle(SuitePush(compact: compact))
             }
-            smallButton(copiedNote ? "Copied" : "Copy") {
+            Button(copiedNote ? "Copied" : "Copy") {
                 model.copy(code)
                 copiedNote = true
                 Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copiedNote = false }
             }
-            .accessibilityHint("Copies the code without showing it")
+            .buttonStyle(SuitePush(compact: compact))
+            .accessibilityHint("Copies without showing")
         }
-    }
-
-    private func smallButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: compact ? 10 : 11, weight: .semibold))
-                .foregroundStyle(buttonColor)
-                .lineLimit(1)
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -340,7 +329,7 @@ struct MaskedCodeWindowReader: NSViewRepresentable {
         DispatchQueue.main.async { onWindow(v.window) }
         return v
     }
-    func updateNSView(_ v: NSView, context: Context) {
-        DispatchQueue.main.async { onWindow(v.window) }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { onWindow(nsView.window) }
     }
 }

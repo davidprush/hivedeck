@@ -16,6 +16,17 @@ public enum HiveDeckTab: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    /// Sentence-case title for Scintora-standard chrome and menus.
+    public var chromeTitle: String {
+        switch self {
+        case .fleet: return "Fleet"
+        case .chat: return "Chat"
+        case .telemetry: return "Telemetry"
+        case .resilience: return "Resilience"
+        case .settings: return "Settings"
+        }
+    }
+
     /// Parses canonical 5-tab names and routes legacy "MODELS" shortcuts cleanly to `.settings`.
     public static func from(rawOrLegacy raw: String) -> HiveDeckTab? {
         let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -85,6 +96,41 @@ public final class SwarmViewModel {
     public var pendingPreview: PlanActionPreview?
     public var undoStack: [UndoRecord] = []
     public var showPairingSheet: Bool = false
+    public var pairSheetStep: PairMacStep = .find
+    public var pairSheetPeerName: String = "Sample Mac Studio"
+
+    // Scintora shared tab bar hide & expand state (applies on main .fleet page only).
+    public var showsTopBar: Bool = true
+    public var isExpanded: Bool = false
+    private var savedChatDrawerBeforeExpand: Bool = false
+
+    /// Top bar hides only on the main Fleet page, matching Scintora MainView.swift.
+    public var effectiveShowsTopBar: Bool {
+        showsTopBar || selectedTab != .fleet
+    }
+
+    public func toggleTopBar() {
+        guard selectedTab == .fleet else { return }
+        showsTopBar.toggle()
+        if showsTopBar { isExpanded = false }
+    }
+
+    public func toggleExpand() {
+        guard selectedTab == .fleet else { return }
+        if isExpanded {
+            isExpanded = false
+            showsTopBar = true
+            isChatDrawerOpen = savedChatDrawerBeforeExpand
+        } else {
+            savedChatDrawerBeforeExpand = isChatDrawerOpen
+            isExpanded = true
+            showsTopBar = false
+            isChatDrawerOpen = false
+        }
+    }
+
+    /// Hook installed by HiveDeckAppDelegate to open the AppKit pop-out Chat window.
+    public var onOpenChatPopout: (@MainActor () -> Void)? = nil
     public var discoveredPeers: [DiscoveredPeer] = []
     public var pairingCode: String = "000000"
     public var pairingRemainingText: String = "5:00"

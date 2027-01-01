@@ -201,8 +201,8 @@ public struct ModelsAdvisorView: View {
                 }
             }
             .padding(14)
-            .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-            .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+            .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+            .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
         }
             // Verified Dec 2026 MLX Catalog Header
             HStack {
@@ -267,7 +267,7 @@ public struct ModelsAdvisorView: View {
                 .lineLimit(1)
         }
         .padding(12)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
         .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(isFocused ? p.blue : p.border, lineWidth: isFocused ? 1.4 : p.hairline))
     }
 
@@ -309,7 +309,7 @@ public struct ModelsAdvisorView: View {
                 .lineLimit(1)
         }
         .padding(12)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
         .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(isFocused ? p.green : p.border, lineWidth: isFocused ? 1.4 : p.hairline))
     }
 
@@ -345,8 +345,8 @@ public struct ModelsAdvisorView: View {
                 .lineLimit(1)
         }
         .padding(12)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func scopePill(title: String, active: Bool, enabled: Bool = true, p: HiveDeckPalette, action: @escaping () -> Void) -> some View {

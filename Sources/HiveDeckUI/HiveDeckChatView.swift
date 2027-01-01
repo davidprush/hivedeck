@@ -75,7 +75,6 @@ public struct HiveDeckChatView: View {
     let narrow: Bool
     let onCloseDrawer: (() -> Void)?
 
-    @Environment(\.openWindow) private var openWindow
 
     public enum PresentationMode: Sendable {
         case tab
@@ -162,7 +161,7 @@ public struct HiveDeckChatView: View {
 
                 if presentationMode != .popoutWindow {
                     Button {
-                        openWindow(id: "hivedeck-chat")
+                        vm.onOpenChatPopout?()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.right.square")
@@ -399,7 +398,7 @@ public struct HiveDeckChatView: View {
             }
         }
         .padding(12)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
         .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
         // Hidden Cmd+. shortcut for always-active Stop/Cancel
         .background {

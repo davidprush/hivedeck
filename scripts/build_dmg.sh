@@ -6,7 +6,7 @@ DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 mkdir -p "$DIST_DIR"
 APP_DIR="$DIST_DIR/HiveDeck.app"
 DMG_STAGING="$DIST_DIR/dmg-staging"
-DMG_PATH="${DMG_PATH:-$DIST_DIR/HiveDeck-2.3.1.dmg}"
+DMG_PATH="${DMG_PATH:-$DIST_DIR/HiveDeck-2.4.0.dmg}"
 
 echo "=== Building standalone native mlx-swift HiveDeck release binaries (-j 2 to respect swap cap) ==="
 cd "$ROOT_DIR"
@@ -87,9 +87,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.3.1</string>
+    <string>2.4.0</string>
     <key>CFBundleVersion</key>
-    <string>221</string>
+    <string>222</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>

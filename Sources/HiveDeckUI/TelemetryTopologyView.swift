@@ -228,8 +228,8 @@ public struct TelemetryTopologyView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { summaryStripWidth = $0 }
     }
 
@@ -445,8 +445,8 @@ public struct TelemetryTopologyView: View {
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { graphContainerWidth = $0 }
         .padding(14)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func quorumArcHeader(p: HiveDeckPalette, nodeCount: Int, chatDrawerOpen: Bool) -> some View {
@@ -790,8 +790,8 @@ public struct TelemetryTopologyView: View {
             }
         }
         .padding(14)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func sparklineTile(
@@ -958,8 +958,8 @@ public struct TelemetryTopologyView: View {
             .font(.system(size: 10, design: p.mono))
         }
         .padding(14)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func stageBarRow(stageTitle: String, fraction: Double, detail: String, tint: Color, p: HiveDeckPalette) -> some View {

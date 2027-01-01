@@ -388,36 +388,51 @@ public struct FleetNodeCardView: View {
             .opacity(node.isOffline ? 0.45 : 1.0)
 
             Spacer(minLength: 0)
-            // Layer 2: Resilience Roles checkboxes
-            VStack(alignment: .leading, spacing: tight ? 2 : 4) {
-                Text("LAYER 2 · RESILIENCE ROLES")
-                    .font(.system(size: 8.5, weight: .semibold, design: palette.mono))
+            // Layer 2: Resilience Roles mini switches (Scintora standard)
+            VStack(alignment: .leading, spacing: tight ? 1.5 : 4) {
+                Text(palette.label("LAYER 2 · RESILIENCE ROLES"))
+                    .font(.system(size: 9, weight: .semibold, design: palette.mono))
                     .fixedSize(horizontal: false, vertical: tight)
                     .foregroundStyle(palette.textMuted)
-                HStack(spacing: 5) {
+                HStack(spacing: tight ? 4 : 6) {
                     ForEach(ResilienceRole.allCases) { role in
                         let enabled = node.resilience.isEnabled(role)
-                        Button {
-                            onToggleResilience(role)
-                        } label: {
-                            HStack(spacing: tight ? 3 : 4) {
-                                Image(systemName: enabled ? "checkmark.square.fill" : "square")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(enabled ? palette.green : palette.textMuted)
-                                Text(role.rawValue)
-                                    .font(.system(size: tight ? 9 : 10, weight: enabled ? .semibold : .regular))
-                                    .minimumScaleFactor(0.7)
-                                    .foregroundStyle(enabled ? palette.textPrimary : palette.textSecondary)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, dense ? 1.5 : 3)
-                            .padding(.horizontal, tight ? 1 : 4)
-                            .background(enabled ? palette.green.opacity(0.14) : palette.surface, in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(enabled ? palette.green.opacity(0.6) : palette.border, lineWidth: palette.hairline))
-                        }
-                        .buttonStyle(.plain)
+                        let sw = Toggle(role.rawValue, isOn: Binding(
+                            get: { enabled },
+                            set: { _ in onToggleResilience(role) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
                         .disabled(node.isOffline)
+
+                        Group {
+                            if tight {
+                                VStack(spacing: 1) {
+                                    sw.scaleEffect(0.72).frame(height: 11)
+                                    Text(role.rawValue)
+                                        .font(.system(size: 9, weight: enabled ? .semibold : .regular))
+                                        .foregroundStyle(enabled ? palette.textPrimary : palette.textSecondary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .frame(maxWidth: .infinity)
+                            } else {
+                                HStack(spacing: 5) {
+                                    sw
+                                    Text(role.rawValue)
+                                        .font(.system(size: 10, weight: enabled ? .semibold : .regular))
+                                        .foregroundStyle(enabled ? palette.textPrimary : palette.textSecondary)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.vertical, dense ? 1 : 2.5)
+                        .padding(.horizontal, tight ? 2 : 5)
+                        .background(palette.track, in: RoundedRectangle(cornerRadius: palette.controlRadius))
+                        .overlay(RoundedRectangle(cornerRadius: palette.controlRadius).stroke(palette.border, lineWidth: palette.hairline))
                     }
                 }
             }

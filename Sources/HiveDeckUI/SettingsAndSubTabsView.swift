@@ -110,24 +110,38 @@ public struct PairingCardPanel: View {
             }
 
             HStack(spacing: 8) {
-                Text("Fingerprint: \(vm.settingsFingerprintDisplay)")
-                    .font(.system(size: compact ? 9 : 10, design: p.mono))
-                    .foregroundStyle(p.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                Text("Fingerprint:")
+                    .font(.system(size: compact ? 9.5 : 10.5, weight: .medium, design: p.mono))
+                    .foregroundStyle(p.textMuted)
+                if masksCode {
+                    MaskedCodeView(
+                        code: vm.settingsFingerprintDisplay,
+                        label: "TLS fingerprint",
+                        style: .plain,
+                        fontSize: compact ? 9.5 : 10.5,
+                        fontDesign: .monospaced,
+                        textColor: p.textSecondary,
+                        buttonColor: p.blue,
+                        compact: true
+                    )
+                } else {
+                    Text(vm.settingsFingerprintDisplay)
+                        .font(.system(size: compact ? 9 : 10, design: p.mono))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
                 if vm.listeningPort > 0 {
                     Text("Port: \(vm.listeningPort)")
                         .font(.system(size: compact ? 9 : 10, design: p.mono))
-                        .foregroundStyle(p.textSecondary)
+                        .foregroundStyle(p.textMuted)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 Button("Rotate Code") {
                     vm.regeneratePairingCode()
                 }
-                .font(.system(size: compact ? 10 : 11, weight: .semibold))
-                .foregroundStyle(p.blue)
-                .buttonStyle(.plain)
+                .buttonStyle(SuitePush(compact: compact))
             }
 
             Divider().overlay(p.border)
@@ -231,8 +245,8 @@ public struct PairingCardPanel: View {
         }
         .padding(pad)
         .frame(maxWidth: .infinity, maxHeight: internalPeerScroll ? .infinity : nil, alignment: .topLeading)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     @ViewBuilder
@@ -331,8 +345,8 @@ public struct ResilienceTabView: View {
                     }
                 }
                 .padding(12)
-                .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-                .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+                .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+                .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
             }
 
             LiveSelfHealFeedCard(
@@ -511,7 +525,7 @@ public struct SettingsTabView: View {
                 .minimumScaleFactor(0.75)
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
         .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(isFocused ? p.blue : p.border, lineWidth: isFocused ? 1.2 : p.hairline))
     }
 
@@ -567,7 +581,7 @@ public struct SettingsTabView: View {
                 .minimumScaleFactor(0.75)
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
         .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(isFocused ? p.green : p.border, lineWidth: isFocused ? 1.2 : p.hairline))
     }
 
@@ -613,8 +627,8 @@ public struct SettingsTabView: View {
             }
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func scopeAndKVPolicyCard(
@@ -634,20 +648,18 @@ public struct SettingsTabView: View {
                 FleetCapsuleBadge(text: "ADAPTIVE", tint: p.purple, palette: p, compact: layout.compact)
             }
 
-            HStack(spacing: 6) {
-                scopePill(title: "Single Mac", active: vm.modelAdvisorScope == .singleMac, p: p, compact: layout.compact) {
-                    vm.setModelAdvisorScope(.singleMac)
-                }
-                scopePill(
-                    title: activeCount > 1 ? "\(activeCount)-Mac Swarm (\(Int(pooledTotalRAM.rounded())) GB)" : "Swarm (Offline)",
-                    active: vm.modelAdvisorScope == .pooledSwarm && activeCount > 1,
-                    enabled: activeCount > 1,
-                    p: p,
-                    compact: layout.compact
-                ) {
-                    vm.setModelAdvisorScope(.pooledSwarm)
-                }
-            }
+            SuiteSegments(
+                [
+                    (ModelAdvisorScope.singleMac, "Single Mac"),
+                    (ModelAdvisorScope.pooledSwarm, activeCount > 1 ? "\(activeCount)-Mac Swarm (\(Int(pooledTotalRAM.rounded())) GB)" : "Swarm (Offline)")
+                ],
+                Binding(
+                    get: { activeCount > 1 ? vm.modelAdvisorScope : .singleMac },
+                    set: { vm.setModelAdvisorScope($0) }
+                ),
+                disabledValues: activeCount > 1 ? [] : [.pooledSwarm],
+                compact: layout.compact
+            )
 
             Text("KV Cache: Auto 8-bit → 4-bit (active: \(vm.activeKVDecision.kvBits)-bit) · Swap Cap: 2.0 GB")
                 .font(.system(size: layout.compact ? 9 : 10, design: p.mono))
@@ -656,8 +668,8 @@ public struct SettingsTabView: View {
                 .minimumScaleFactor(0.75)
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func scopePill(
@@ -698,32 +710,16 @@ public struct SettingsTabView: View {
                 FleetCapsuleBadge(text: "FENCING: ALWAYS ON", tint: p.green, palette: p, compact: layout.compact)
             }
 
-            HStack(alignment: .top, spacing: layout.compact ? 5 : 6) {
-                ForEach(WebSearchProvider.allCases) { prov in
-                    let selected = vm.webSearchSettings.provider == prov
-                    Button {
-                        vm.webSearchSettings.provider = prov
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(prov.rawValue)
-                                .font(.system(size: layout.compact ? 10.5 : 11.5, weight: .semibold))
-                                .foregroundStyle(p.textPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                            Text(prov.subtitle)
-                                .font(.system(size: layout.compact ? 9 : 9.5))
-                                .foregroundStyle(p.textSecondary)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(layout.compact ? 6 : 8)
-                        .frame(maxWidth: .infinity, minHeight: layout.compact ? 50 : 58, alignment: .topLeading)
-                        .background(selected ? p.purple.opacity(0.16) : p.surface, in: RoundedRectangle(cornerRadius: p.radius(8)))
-                        .overlay(RoundedRectangle(cornerRadius: p.radius(8)).stroke(selected ? p.purple : p.border, lineWidth: selected ? 1.5 : p.hairline))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+            SuiteSegments(
+                WebSearchProvider.allCases.map { ($0, $0.rawValue) },
+                $vm.webSearchSettings.provider,
+                compact: layout.compact
+            )
+
+            Text(vm.webSearchSettings.provider.subtitle)
+                .font(.system(size: layout.compact ? 9.5 : 10.5))
+                .foregroundStyle(p.textMuted)
+                .lineLimit(1)
 
             // Fixed-height provider configuration slot so switching DuckDuckGo / Brave / SearXNG never shifts card height
             Group {
@@ -733,9 +729,7 @@ public struct SettingsTabView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                             .fixedSize()
-                        SecureField("Optional X-Subscription-Token…", text: $vm.webSearchSettings.braveAPIKey)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 10.5, design: p.mono))
+                        SuiteEntry("Optional X-Subscription-Token…", $vm.webSearchSettings.braveAPIKey, mono: true, secure: true)
                     }
                 } else if vm.webSearchSettings.provider == .searxng {
                     HStack(spacing: 6) {
@@ -743,12 +737,10 @@ public struct SettingsTabView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                             .fixedSize()
-                        TextField("http://127.0.0.1:8080", text: $vm.webSearchSettings.searxngBaseURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 10.5, design: p.mono))
+                        SuiteEntry("http://127.0.0.1:8080", $vm.webSearchSettings.searxngBaseURL, mono: true)
                     }
                 } else {
-                    Text("Choosing Brave Search API shows its key field here; SearXNG shows its base URL field. The card keeps the same height either way.")
+                    Text("Choosing Brave Search API shows its key field here; SearXNG shows its base URL field.")
                         .font(.system(size: layout.compact ? 9 : 10))
                         .foregroundStyle(p.textSecondary)
                         .lineLimit(2)
@@ -765,8 +757,8 @@ public struct SettingsTabView: View {
                 .minimumScaleFactor(0.75)
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func localAPIBridgeCard(p: HiveDeckPalette, layout: SettingsViewportMetrics) -> some View {
@@ -787,41 +779,21 @@ public struct SettingsTabView: View {
                 )
             }
 
-            Toggle(isOn: Binding(
-                get: { vm.apiBridgeConfig.enabled },
-                set: { vm.toggleLocalAPIBridge($0) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Enable OpenAI-Compatible Local API (127.0.0.1:11435/v1)")
-                        .font(.system(size: layout.compact ? 11 : 12, weight: .semibold))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text("Exposes GET /v1/models and POST /v1/chat/completions strictly on loopback 127.0.0.1 (never 0.0.0.0).")
-                        .font(.system(size: layout.compact ? 9 : 10, design: p.mono))
-                        .foregroundStyle(p.textSecondary)
-                        .lineLimit(2)
-                }
-            }
-            .toggleStyle(.switch)
+            SuiteSwitch(
+                "Enable OpenAI-Compatible Local API",
+                "Loopback 127.0.0.1:11435/v1 (GET /v1/models, POST /v1/chat/completions)",
+                divider: true,
+                compact: layout.compact,
+                Binding(get: { vm.apiBridgeConfig.enabled }, set: { vm.toggleLocalAPIBridge($0) })
+            )
 
-            Toggle(isOn: Binding(
-                get: { vm.apiBridgeConfig.mcpEnabled },
-                set: { vm.toggleMCPServer($0) }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Enable MCP Server Endpoint (POST /mcp)")
-                        .font(.system(size: layout.compact ? 11 : 12, weight: .semibold))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text("JSON-RPC 2.0 MCP tools (list_models, list_tree, read_file, search_text, web_search) honoring workspace & memory guardrails.")
-                        .font(.system(size: layout.compact ? 9 : 10, design: p.mono))
-                        .foregroundStyle(p.textSecondary)
-                        .lineLimit(2)
-                }
-            }
-            .toggleStyle(.switch)
+            SuiteSwitch(
+                "Enable MCP Server Endpoint",
+                "POST /mcp JSON-RPC 2.0 tools honoring workspace & memory guardrails",
+                divider: false,
+                compact: layout.compact,
+                Binding(get: { vm.apiBridgeConfig.mcpEnabled }, set: { vm.toggleMCPServer($0) })
+            )
             .disabled(!vm.apiBridgeConfig.enabled)
 
             Spacer(minLength: 0)
@@ -832,8 +804,8 @@ public struct SettingsTabView: View {
                 .lineLimit(1)
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func appearanceAndRuntimeCard(p: HiveDeckPalette, layout: SettingsViewportMetrics) -> some View {
@@ -857,13 +829,11 @@ public struct SettingsTabView: View {
                     .minimumScaleFactor(0.75)
             }
 
-            HStack(alignment: .top, spacing: layout.compact ? 4 : 5) {
-                ForEach(HiveDeckThemeMode.allCases) { mode in
-                    ThemeChoiceCard(mode: mode, selected: vm.themeMode == mode, palette: p, compact: true) {
-                        vm.selectTheme(mode)
-                    }
-                }
-            }
+            SuiteSegments(
+                HiveDeckThemeMode.allCases.map { ($0, $0.title) },
+                Binding(get: { vm.themeMode }, set: { vm.selectTheme($0) }),
+                compact: layout.compact
+            )
 
             HStack(spacing: 6) {
                 Text("Telemetry Engine")
@@ -909,8 +879,8 @@ public struct SettingsTabView: View {
             }
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     /// Slim single-row Appearance & Runtime strip used below 860 pt wide so 780×560 keeps zero outer scroll.
@@ -956,8 +926,8 @@ public struct SettingsTabView: View {
         }
         .padding(.horizontal, layout.cardPadding)
         .padding(.vertical, 6)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     // MARK: - Band 3 Right Cards (Verified MLX Prompt + 10-Model Catalog)
@@ -1087,8 +1057,8 @@ public struct SettingsTabView: View {
             .frame(minHeight: layout.compact ? 18 : 22, maxHeight: layout.compact ? 36 : 54)
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func modelCatalogCard(
@@ -1184,8 +1154,8 @@ public struct SettingsTabView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(layout.cardPadding)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
-        .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
     }
 
     private func unifiedModelCard(

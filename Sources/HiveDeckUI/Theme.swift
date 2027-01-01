@@ -13,7 +13,7 @@ public enum HiveDeckThemeMode: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .system: return "System (default)"
+        case .system: return "System"
         case .dark: return "Dark"
         case .light: return "Light"
         case .huddy: return "HUDdy"
@@ -31,7 +31,7 @@ public enum HiveDeckThemeMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The look that is drawn. System resolves only to the new Dark or Light.
+    /// The look that is drawn. System resolves only to the native Dark or Light.
     public func look(systemIsDark: Bool) -> HiveDeckLook {
         switch self {
         case .system: return systemIsDark ? .dark : .light
@@ -49,15 +49,19 @@ public enum HiveDeckLook: String, Sendable {
 
 public struct HiveDeckPalette: Sendable {
     public let bg: Color
+    public let bar: Color
+    public let side: Color
     public let surface: Color
     public let card: Color
     public let cardHover: Color
+    public let field: Color
     public let border: Color
     public let borderStrong: Color
     public let textPrimary: Color
     public let textSecondary: Color
     public let textMuted: Color
     public let blue: Color
+    public let onPrimary: Color
     public let green: Color
     public let amber: Color
     public let red: Color
@@ -65,44 +69,80 @@ public struct HiveDeckPalette: Sendable {
     public let teal: Color
     public let cyan: Color
 
-    /// True for the new Dark and Light looks (system type, hairlines, native vibrancy); false for the HUD looks.
-    public var isNative = false
-    /// Opaque window color. `bg` is the same color, translucent over the vibrancy material in the native looks.
+    /// True for the native Dark and Light looks (system type, hairlines, four-surface vibrancy); false for the HUD looks.
+    public var isNative: Bool = false
+    public var isDark: Bool = true
+    /// Opaque window tint color (Scintora 1.2.1 window token).
     public var windowColor: Color
 
-    var mono: Font.Design { isNative ? .default : .monospaced }
-    var hairline: CGFloat { isNative ? 0.5 : 1 }
-    func radius(_ hud: CGFloat) -> CGFloat { isNative ? 10 : hud }
-    func badgeRadius(_ hud: CGFloat) -> CGFloat { isNative ? 10 : hud }
-    func tracking(_ hud: CGFloat) -> CGFloat { isNative ? 0 : hud }
+    public var mono: Font.Design { isNative ? .default : .monospaced }
+    public var hairline: CGFloat { isNative ? 0.5 : 1 }
+    public var panelRadius: CGFloat { isNative ? 12 : 10 }
+    public var controlRadius: CGFloat { isNative ? 7 : 6 }
+
+    public func radius(_ hud: CGFloat) -> CGFloat { isNative ? 12 : hud }
+    public func badgeRadius(_ hud: CGFloat) -> CGFloat { isNative ? 10 : hud }
+    public func tracking(_ hud: CGFloat) -> CGFloat { isNative ? 0 : hud }
+
+    /// Controls on a panel let its material show through (Scintora Material.swift).
+    public var knob: Color { isNative ? .white.opacity(isDark ? 0.09 : 0.75) : field }
+    public var well: Color { isNative ? .white.opacity(isDark ? 0.08 : 0.80) : field }
+    public var track: Color { isNative ? (isDark ? .white.opacity(0.07) : .black.opacity(0.055)) : field }
+
+    /// Four-surface behind-window blur specs matching ScintoraUI/Material.swift:28-32.
+    public func glassSpec(for surface: SuiteSurface) -> (material: NSVisualEffectView.Material, tint: Color, amount: Double) {
+        switch surface {
+        case .window: return (.underWindowBackground, windowColor, isDark ? 0.55 : 0.45)
+        case .bar:    return (.titlebar, bar, 0.35)
+        case .side:   return (.sidebar, side, 0.20)
+        case .panel:  return (.popover, card, isDark ? 0.35 : 0.45)
+        }
+    }
+
+    public func solidSurface(for surface: SuiteSurface) -> Color {
+        switch surface {
+        case .window: return windowColor
+        case .bar:    return bar
+        case .side:   return side
+        case .panel:  return card
+        }
+    }
 
     /// HUD chrome labels stay uppercase; the native looks show the same words in sentence case.
-    func label(_ text: String) -> String {
+    public func label(_ text: String) -> String {
         guard isNative else { return text }
         let fixed = [
             "MLX": "MLX", "GPU": "GPU", "KV": "KV", "TLS": "TLS", "TB": "TB", "HUDS": "HUDs", "METAL": "Metal",
             "METAL/IOKIT": "Metal/IOKit", "IOKIT": "IOKit", "MACH": "Mach", "WI-FI": "Wi-Fi", "MAC": "Mac", "MACS": "Macs",
-            "OWNER": "Owner", "DOCTOR": "Doctor", "WITNESS": "Witness"
+            "OWNER": "Owner", "DOCTOR": "Doctor", "WITNESS": "Witness", "API": "API", "MCP": "MCP", "VRAM": "VRAM",
+            "RDMA": "RDMA", "CLI": "CLI", "HTTP": "HTTP", "TCP": "TCP", "RTT": "RTT", "GB": "GB", "TOK/S": "tok/s"
         ]
         return text.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, word in
-            fixed[word.uppercased()] ?? (index == 0 ? word.capitalized : word.lowercased())
+            let s = String(word)
+            if let kept = fixed[s.uppercased()] { return kept }
+            return index == 0 ? s.capitalized : s.lowercased()
         }.joined(separator: " ")
     }
 
     public static func forLook(_ look: HiveDeckLook) -> HiveDeckPalette {
         switch look {
         case .dark:
+            // Exact Scintora 1.2.1 Dark tokens
             return HiveDeckPalette(
-                bg: Color(hex: 0x1e1e1e, alpha: 0.45),
-                surface: Color(hex: 0xffffff, alpha: 0.07),
-                card: Color(hex: 0xffffff, alpha: 0.06),
-                cardHover: Color(hex: 0xffffff, alpha: 0.12),
-                border: Color(hex: 0xffffff, alpha: 0.14),
-                borderStrong: Color(hex: 0x7c7c80),
+                bg: Color(hex: 0x1e1e1e, alpha: 0.55),
+                bar: Color(hex: 0x222224),
+                side: Color(hex: 0x1a1a1c),
+                surface: Color(.sRGB, white: 1.0, opacity: 0.07),
+                card: Color(hex: 0x28282b),
+                cardHover: Color(.sRGB, white: 1.0, opacity: 0.12),
+                field: Color(hex: 0x141416),
+                border: Color(.sRGB, white: 1.0, opacity: 0.13),
+                borderStrong: Color(.sRGB, white: 1.0, opacity: 0.22),
                 textPrimary: Color(hex: 0xf5f5f7),
                 textSecondary: Color(hex: 0xc7c7cc),
-                textMuted: Color(hex: 0xa1a1a6),
+                textMuted: Color(hex: 0x98989d),
                 blue: Color(hex: 0x0a84ff),
+                onPrimary: Color(hex: 0xffffff),
                 green: Color(hex: 0x30d158),
                 amber: Color(hex: 0xffd60a),
                 red: Color(hex: 0xff6961),
@@ -110,20 +150,26 @@ public struct HiveDeckPalette: Sendable {
                 teal: Color(hex: 0x40a9c9),
                 cyan: Color(hex: 0x64d2ff),
                 isNative: true,
+                isDark: true,
                 windowColor: Color(hex: 0x1e1e1e)
             )
         case .light:
+            // Exact Scintora 1.2.1 Light tokens
             return HiveDeckPalette(
-                bg: Color(hex: 0xf5f5f7, alpha: 0.42),
-                surface: Color(hex: 0xffffff, alpha: 0.55),
-                card: Color(hex: 0xffffff, alpha: 0.55),
-                cardHover: Color(hex: 0xffffff, alpha: 0.85),
-                border: Color(hex: 0x000000, alpha: 0.13),
-                borderStrong: Color(hex: 0x7c7c80),
+                bg: Color(hex: 0xf5f5f7, alpha: 0.45),
+                bar: Color(hex: 0xf0f0f2),
+                side: Color(hex: 0xeaeae9),
+                surface: Color(.sRGB, white: 1.0, opacity: 0.55),
+                card: Color(hex: 0xffffff),
+                cardHover: Color(.sRGB, white: 1.0, opacity: 0.85),
+                field: Color(hex: 0xffffff),
+                border: Color(.sRGB, white: 0.0, opacity: 0.11),
+                borderStrong: Color(.sRGB, white: 0.0, opacity: 0.18),
                 textPrimary: Color(hex: 0x1d1d1f),
                 textSecondary: Color(hex: 0x3f3f43),
-                textMuted: Color(hex: 0x5c5c61),
+                textMuted: Color(hex: 0x6e6e73),
                 blue: Color(hex: 0x007aff),
+                onPrimary: Color(hex: 0xffffff),
                 green: Color(hex: 0x1d7a33),
                 amber: Color(hex: 0x8f5000),
                 red: Color(hex: 0xd70015),
@@ -131,53 +177,69 @@ public struct HiveDeckPalette: Sendable {
                 teal: Color(hex: 0x0b7285),
                 cyan: Color(hex: 0x0091c2),
                 isNative: true,
+                isDark: false,
                 windowColor: Color(hex: 0xf5f5f7)
             )
         case .slate:
+            // Exact Scintora 1.2.1 HUDdy Slate tokens
             return HiveDeckPalette(
                 bg: Color(hex: 0x0d1117),
+                bar: Color(hex: 0x11161e),
+                side: Color(hex: 0x12161d),
                 surface: Color(hex: 0x11161e),
                 card: Color(hex: 0x161b22),
                 cardHover: Color(hex: 0x1c232d),
+                field: Color(hex: 0x11161e),
                 border: Color(hex: 0x30363d),
                 borderStrong: Color(hex: 0x484f58),
                 textPrimary: Color(hex: 0xe6edf3),
-                textSecondary: Color(hex: 0x9da7b3),
-                textMuted: Color(hex: 0x6e7681),
+                textSecondary: Color(hex: 0xa9b3bf),
+                textMuted: Color(hex: 0x8d96a1),
                 blue: Color(hex: 0x4493f8),
+                onPrimary: Color(hex: 0xffffff),
                 green: Color(hex: 0x3fb950),
                 amber: Color(hex: 0xd29922),
                 red: Color(hex: 0xf85149),
                 purple: Color(hex: 0xbc8cff),
                 teal: Color(hex: 0x2dd4bf),
                 cyan: Color(hex: 0x56d4dd),
+                isNative: false,
+                isDark: true,
                 windowColor: Color(hex: 0x0d1117)
             )
         case .huddy:
+            // Exact Scintora 1.2.1 HUDdy tokens
             return HiveDeckPalette(
-                bg: Color(hex: 0x080d14),
-                surface: Color(hex: 0x0c1420),
-                card: Color(hex: 0x101c2c),
+                bg: Color(hex: 0x070d16),
+                bar: Color(hex: 0x0a1420),
+                side: Color(hex: 0x0b1422),
+                surface: Color(hex: 0x0b1523),
+                card: Color(hex: 0x0f1c2e),
                 cardHover: Color(hex: 0x16263b),
+                field: Color(hex: 0x0b1523),
                 border: Color(hex: 0x1e3a5f),
-                borderStrong: Color(hex: 0x2b5282),
+                borderStrong: Color(hex: 0x2d5a8e),
                 textPrimary: Color(hex: 0xebf5ff),
-                textSecondary: Color(hex: 0x8fb5d9),
-                textMuted: Color(hex: 0x5b7c9e),
+                textSecondary: Color(hex: 0x9dc0e0),
+                textMuted: Color(hex: 0x7fa3c7),
                 blue: Color(hex: 0x38bdf8),
+                onPrimary: Color(hex: 0x04121f),
                 green: Color(hex: 0x34d399),
                 amber: Color(hex: 0xfbbf24),
                 red: Color(hex: 0xfb7185),
                 purple: Color(hex: 0xc084fc),
                 teal: Color(hex: 0x2dd4bf),
                 cyan: Color(hex: 0x22d3ee),
-                windowColor: Color(hex: 0x080d14)
+                isNative: false,
+                isDark: true,
+                windowColor: Color(hex: 0x070d16)
             )
         }
     }
 }
 
-/// Window background: native behind-window vibrancy for the new Dark and Light looks, the solid page color for the HUD looks.
+/// Window background: Scintora's behind-window .underWindowBackground material for native Dark/Light,
+/// solid page color for HUDdy / HUDdy Slate.
 public struct WindowBackdrop: View {
     let palette: HiveDeckPalette
 
@@ -186,62 +248,10 @@ public struct WindowBackdrop: View {
     }
 
     public var body: some View {
-        ZStack {
-            if palette.isNative { VibrancyView() }
-            palette.bg
-            WindowTranslucency(native: palette.isNative)
-        }
-        .ignoresSafeArea()
-    }
-}
-
-private struct VibrancyView: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .hudWindow
-        view.blendingMode = .behindWindow
-        view.state = .active
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
-}
-
-/// Lets the material show through this view's window while a native look is drawn, and puts the window back for the HUD looks.
-private struct WindowTranslucency: NSViewRepresentable {
-    let native: Bool
-
-    func makeNSView(context: Context) -> WindowView { WindowView() }
-
-    func updateNSView(_ view: WindowView, context: Context) {
-        view.native = native
-        view.apply()
-    }
-
-    final class WindowView: NSView {
-        var native = false
-        private var original: (opaque: Bool, color: NSColor?)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            apply()
-        }
-
-        func apply() {
-            // A sheet already draws its own material.
-            guard let window, !window.isSheet else { return }
-            if native {
-                if original == nil {
-                    original = (window.isOpaque, window.backgroundColor)
-                }
-                window.isOpaque = false
-                window.backgroundColor = .clear
-            } else if let original {
-                window.isOpaque = original.opaque
-                window.backgroundColor = original.color
-                self.original = nil
-            }
-        }
+        SuiteBacking(.window)
+            .environment(\.suitePalette, palette)
+            .background(SuiteWindowLook(dark: palette.isDark, native: palette.isNative))
+            .ignoresSafeArea()
     }
 }
 
