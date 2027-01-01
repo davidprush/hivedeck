@@ -225,7 +225,7 @@ public struct ProjectWorkspaceView: View {
             }
         }
         .padding(12)
-        .background(p.card, in: RoundedRectangle(cornerRadius: p.radius(10)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
         .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.border, lineWidth: p.hairline))
     }
 

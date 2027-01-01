@@ -1287,7 +1287,7 @@ struct ThemeChoiceCard: View {
             .padding(compact ? 5 : 7)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? palette.blue.opacity(0.18) : palette.surface, in: RoundedRectangle(cornerRadius: palette.radius(8)))
-            .overlay(RoundedRectangle(cornerRadius: palette.radius(8)).stroke(selected ? palette.blue : palette.border, lineWidth: selected ? 1.5 : palette.hairline))
+            .overlay(RoundedRectangle(cornerRadius: palette.panelRadius).stroke(selected ? palette.blue : palette.border, lineWidth: selected ? 1.5 : palette.hairline))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(mode.title)

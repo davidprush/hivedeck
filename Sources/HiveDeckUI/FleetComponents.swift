@@ -589,7 +589,7 @@ public struct FleetNodeCardView: View {
         .padding(.horizontal, compact ? 6 : 7)
         .padding(.vertical, dense ? 2 : (compact ? 4 : 7))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(node.isOffline ? palette.surface.opacity(0.85) : palette.card, in: RoundedRectangle(cornerRadius: palette.radius(8)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: palette.panelRadius)))
         .overlay(
             RoundedRectangle(cornerRadius: palette.radius(8))
                 .stroke(borderTint, style: StrokeStyle(lineWidth: 1.2, dash: node.isOffline ? [5, 3] : []))
@@ -816,7 +816,7 @@ public struct MiniTelemetryHUDCard: View {
         .padding(.vertical, dense ? 2 : (tight ? 5 : 7))
         .opacity(node.isOffline ? 0.58 : 1.0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(node.isOffline ? palette.surface.opacity(0.85) : palette.card, in: RoundedRectangle(cornerRadius: palette.radius(8)))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: palette.panelRadius)))
         .overlay(
             RoundedRectangle(cornerRadius: palette.radius(8))
                 .stroke(palette.border, style: StrokeStyle(lineWidth: 1, dash: node.isOffline ? [5, 3] : []))
@@ -939,8 +939,8 @@ public struct CompositorMetricsCard: View {
         .modifier(OneLineText(palette: palette))
         .padding(dense ? 3 : (compact ? 5 : 7))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: palette.radius(8)))
-        .overlay(RoundedRectangle(cornerRadius: palette.radius(8)).stroke(palette.border, lineWidth: palette.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: palette.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: palette.panelRadius).stroke(palette.border, lineWidth: palette.hairline))
     }
 
     private func denseReading(_ title: String, _ value: String, _ tint: Color) -> some View {
@@ -1116,8 +1116,8 @@ public struct TopologyCanvasCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, dense ? 4 : (tight ? 6 : 8))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: palette.radius(8)))
-        .overlay(RoundedRectangle(cornerRadius: palette.radius(8)).stroke(palette.border, lineWidth: palette.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: palette.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: palette.panelRadius).stroke(palette.border, lineWidth: palette.hairline))
     }
 }
 
@@ -1239,8 +1239,8 @@ public struct LiveSelfHealFeedCard: View {
         .padding(.horizontal, 8)
         .padding(.vertical, tight ? 6 : 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.card, in: RoundedRectangle(cornerRadius: palette.radius(8)))
-        .overlay(RoundedRectangle(cornerRadius: palette.radius(8)).stroke(palette.border, lineWidth: palette.hairline))
+        .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: palette.panelRadius)))
+        .overlay(RoundedRectangle(cornerRadius: palette.panelRadius).stroke(palette.border, lineWidth: palette.hairline))
     }
 
     private func eventRow(_ entry: SwarmFeedEntry) -> some View {
