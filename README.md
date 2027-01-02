@@ -7,13 +7,13 @@ Native macOS desktop app for Apple Silicon that links your Macs into a pure-user
 ![Stack](https://img.shields.io/badge/Stack-Swift%206%20%7C%20SwiftUI%20%7C%20MLX-F05138)
 ![License](https://img.shields.io/github/license/davidprush/hivedeck?label=License)
 
-![HiveDeck Fleet control surface with two-layer roles, live GPU HUDs, and swarm topology (Dark)](docs/screenshots/2.3.1/v231-fleet-dark.png)
+![HiveDeck Fleet control surface with two-layer roles, live GPU HUDs, and swarm topology (Dark)](docs/screenshots/2.4.0/v240-fleet-dark.png)
 
 ## At a Glance
 
 | Field | Value |
 | :--- | :--- |
-| **Current Release** | `v2.3.1` (build `221`) |
+| **Current Release** | `v2.4.0` (build `224`) |
 | **Platform** | macOS 15+ (Apple Silicon / `arm64`) |
 | **Stack** | Swift 6.2, SwiftUI, AppKit, Metal, `mlx-swift` / `mlx-swift-lm` |
 | **Executables** | `HiveDeck` (GUI), `HiveDeckWorker` (isolated MLX worker), `HiveDeckPeerCLI` |
@@ -26,9 +26,9 @@ Running local LLMs across multiple Apple Silicon Macs usually means juggling Pyt
 
 ## Features
 
-- **5-Tab Glass Control Surface:** Dead-center tab bar (`Fleet`, `Chat`, `Telemetry`, `Resilience`, `Settings`) with System Light/Dark default and optional `HUDdy` / `HUDdy Slate` themes, preserving blurred transparency across window focus states.
+- **5-Tab Glass Control Surface (Scintora interface standard):** Dead-center tab bar (`Fleet`, `Chat`, `Telemetry`, `Resilience`, `Settings`) with System Light/Dark default and optional `HUDdy` / `HUDdy Slate` themes, preserving blurred transparency across window focus states.
 - **Proportional Live Swarm Topology (`Telemetry`):** Real-time labeled transport graph (Thunderbolt RDMA, Ethernet, Wi-Fi TLS Pinned, Owner ↔ Doctor ↔ Witness Quorum Ring) with rolling 60-second Swarm Decode, Pooled VRAM, and Inter-Mac RTT charts.
-- **Unified Settings & Verified Models (`Settings`):** Single-Mac and 3-Mac Swarm live memory budgets, adaptive KV cache policy (8-bit / 4-bit), 6-digit TLS-pinned Bonjour (`_hivedeck._tcp`) and ordered multi-address fallback pairing (Thunderbolt, LAN, `.local`, and Tailscale), with this Mac's pairing code masked by default until a confirmed Reveal, out-of-process verified MLX prompt runner with Parity Gate, and a curated catalog of verified MLX models.
+- **Unified Settings & Verified Models (`Settings`):** Single-Mac and 3-Mac Swarm live memory budgets, adaptive KV cache policy (8-bit / 4-bit), 6-digit TLS-pinned Bonjour (`_hivedeck._tcp`) and ordered multi-address fallback pairing (Thunderbolt, LAN, `.local`, and Tailscale), with this Mac's pairing code and TLS fingerprint masked by default until a confirmed Reveal, out-of-process verified MLX prompt runner with Parity Gate, and a curated catalog of verified MLX models.
 - **Isolated Out-of-Process MLX Worker (`HiveDeckWorker`):** Runs `mlx-swift` / `mlx-swift-lm` with bundled `mlx.metallib`, in-loop speculative decoding, `RotatingKVCache` prefix reuse, and strict memory/swap caps so the GUI stays responsive.
 - **Scoped Project Workspace & Cited Web Research:** Grant explicit folder access for read/search/diff workflows (with secret-file exclusions) and optional fenced web research via DuckDuckGo Lite, Brave Search API, or self-hosted SearXNG.
 - **Opt-In Local OpenAI & MCP Bridge:** Off by default; binds strictly to `127.0.0.1:11435` (never `0.0.0.0`) with JSON-RPC 2.0 MCP tools honoring workspace and memory guardrails.
@@ -37,23 +37,23 @@ Running local LLMs across multiple Apple Silicon Macs usually means juggling Pyt
 
 | Fleet (Light) | Live Swarm Topology (Dark) |
 | :---: | :---: |
-| ![HiveDeck Fleet (Light)](docs/screenshots/2.3.1/v231-fleet-light.png) | ![HiveDeck Live Swarm Topology (Dark)](docs/screenshots/2.3.1/v231-telemetry-dark.png) |
+| ![HiveDeck Fleet (Light)](docs/screenshots/2.4.0/v240-fleet-light.png) | ![HiveDeck Live Swarm Topology (Dark)](docs/screenshots/2.4.0/v240-telemetry-dark.png) |
 
 | Live Swarm Topology (Light) | Unified Settings & Models (Dark) |
 | :---: | :---: |
-| ![HiveDeck Live Swarm Topology (Light)](docs/screenshots/2.3.1/v231-telemetry-light.png) | ![HiveDeck Unified Settings & Models (Dark)](docs/screenshots/2.3.1/v231-settings-dark.png) |
+| ![HiveDeck Live Swarm Topology (Light)](docs/screenshots/2.4.0/v240-telemetry-light.png) | ![HiveDeck Unified Settings & Models (Dark)](docs/screenshots/2.4.0/v240-settings-dark.png) |
 
 | Unified Settings & Models (Light) |
 | :---: |
-| ![HiveDeck Unified Settings & Models (Light)](docs/screenshots/2.3.1/v231-settings-light.png) |
+| ![HiveDeck Unified Settings & Models (Light)](docs/screenshots/2.4.0/v240-settings-light.png) |
 
 ## Requirements & Installation
 
 - **Requirements:** Apple Silicon Mac (`arm64`), macOS 15.0 or later.
-- **Prebuilt DMG:** Download `HiveDeck-2.3.1.dmg` and `HiveDeck-2.3.1.dmg.sha256` from [GitHub Releases](https://github.com/davidprush/hivedeck/releases), verify the checksum, and drag `HiveDeck.app` into `/Applications`.
+- **Prebuilt DMG:** Download `HiveDeck-2.4.0.dmg` and `HiveDeck-2.4.0.dmg.sha256` from [GitHub Releases](https://github.com/davidprush/hivedeck/releases), verify the checksum, and drag `HiveDeck.app` into `/Applications`.
 
 ```zsh
-shasum -a 256 -c HiveDeck-2.3.1.dmg.sha256
+shasum -a 256 -c HiveDeck-2.4.0.dmg.sha256
 ```
 
 ## Quick Start & Usage
@@ -71,13 +71,13 @@ Test Suite 'All tests' passed ...
 Executed ... tests, with 0 failures (0 unexpected)
 ```
 
-Build a standalone release `HiveDeck.app` and `HiveDeck-2.3.1.dmg`:
+Build a standalone release `HiveDeck.app` and `HiveDeck-2.4.0.dmg`:
 
 ```zsh
 ./scripts/build_dmg.sh
 ```
 
-**Expected output:** `dist/HiveDeck-2.3.1.dmg` and `dist/HiveDeck-2.3.1.dmg.sha256` created, ad-hoc signed, with `mlx.metallib`, `LICENSE`, `NOTICE`, and `LICENSES/` bundled inside `HiveDeck.app`.
+**Expected output:** `dist/HiveDeck-2.4.0.dmg` and `dist/HiveDeck-2.4.0.dmg.sha256` created, ad-hoc signed, with `mlx.metallib`, `LICENSE`, `NOTICE`, and `LICENSES/` bundled inside `HiveDeck.app`.
 
 ## Architecture & Repository Layout
 
@@ -97,7 +97,7 @@ HiveDeck/
 ├── Tests/HiveDeckTests/          # Unit & integration test suite
 ├── Resources/                    # App icons and bundled assets
 ├── scripts/                      # build_dmg.sh & DMG verification scripts
-├── docs/screenshots/             # Curated 2.3.1 Light/Dark Retina screenshots
+├── docs/screenshots/             # Curated 2.4.0 Light/Dark Retina screenshots
 ├── LICENSE, NOTICE, LICENSES/    # MIT license & full upstream dependency attributions
 ├── CONTRIBUTING.md               # Contribution & verification standards
 └── GROK_CONTEXT.md               # Machine-oriented architecture & agent context

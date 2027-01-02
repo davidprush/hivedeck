@@ -4,7 +4,7 @@ Machine-oriented context for future Grok Bot sessions evaluating, testing, or ex
 
 ## Project Identity
 - **App:** HiveDeck (native macOS Apple Silicon MLX compute swarm desktop app)
-- **Current Release State:** `v2.3.1` (build `221`)
+- **Current Release State:** `v2.4.0` (build `224`)
 - **Language / Toolchain:** Swift 6.2 (`swift-tools-version: 6.2`), macOS 15+ (`arm64`), SwiftUI + AppKit + Metal + `mlx-swift` / `mlx-swift-lm`
 - **License:** MIT (`LICENSE`, `NOTICE`, `LICENSES/` — all bundled inside `HiveDeck.app`)
 
@@ -16,6 +16,7 @@ Machine-oriented context for future Grok Bot sessions evaluating, testing, or ex
 - `HiveDeckResilience`: Owner ↔ Doctor ↔ Witness quorum ring, lease epochs, self-heal orchestration.
 - `HiveDeckUI`: 5-tab centered glass UI (`Fleet`, `Chat`, `Telemetry`, `Resilience`, `Settings`), proportional Live Swarm Topology, unified viewport-locked Settings + Models panel, `Theme.swift` (blurred transparency locked).
 - **2.3.x behavior:** Ordered per-machine address fallback (Thunderbolt, LAN, `.local`, Tailscale) with per-attempt timeouts and address-independent TLS identity pinning; Tailscale classified as its own transport after direct links; per-machine address lists kept in private user-local config. In Settings, this Mac's pairing code is masked by default until Reveal is confirmed, re-masks after 30 seconds or on focus loss, tab change, or quit, and a copied code is cleared from the clipboard after 60 seconds or on quit.
+- **2.4.0 interface:** UI-only restyle to the Scintora interface standard: hand-built AppKit main window with behind-window blur, Scintora Light/Dark tokens (HUDdy and HUDdy Slate stay solid), AppKit menu bar in Scintora's order (HiveDeck, Swarm, Edit, View, Window), 17 pt header, muted status bar, 3-step Pair a Mac sheet (Find, Compare, Allow), mini switches, and masked pairing code and TLS fingerprint in Settings. Narrow Settings windows keep the heading on one line and move its note below.
 - Executables: `HiveDeckApp` (GUI), `HiveDeckWorker` (isolated MLX inference process), `HiveDeckPeerCLI` (bundled helper).
 
 ## Build, Test & Release Contract
