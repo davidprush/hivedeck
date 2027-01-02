@@ -348,7 +348,7 @@ public struct FleetNodeCardView: View {
             Spacer(minLength: 0)
             // Layer 1: MLX Compute Role segmented control
             VStack(alignment: .leading, spacing: tight ? 2 : 4) {
-                Text("LAYER 1 · MLX COMPUTE ROLE")
+                Text(palette.label("LAYER 1 · MLX COMPUTE ROLE"))
                     .font(.system(size: 8.5, weight: .semibold, design: palette.mono))
                     .foregroundStyle(palette.textMuted)
                 HStack(spacing: tight ? 2 : 3) {
@@ -574,20 +574,23 @@ public struct FleetNodeCardView: View {
                 Button(action: onRemove) {
                     Text("Remove")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.red)
+                        .foregroundStyle(node.isLocal ? palette.textMuted : palette.red)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, dense ? 1.5 : 3.5)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(palette.red.opacity(0.45), lineWidth: palette.hairline))
+                        .background(node.isLocal ? palette.knob : palette.surface, in: RoundedRectangle(cornerRadius: palette.controlRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: palette.controlRadius)
+                                .stroke(node.isLocal ? palette.border : palette.red.opacity(0.45), lineWidth: palette.hairline)
+                        )
                 }
                 .buttonStyle(.plain)
                 .disabled(node.isLocal)
-                .opacity(node.isLocal ? 0.45 : 1.0)
+                .opacity(node.isLocal ? 0.65 : 1.0)
             }
         }
         .modifier(OneLineText(palette: palette))
         .padding(.horizontal, compact ? 6 : 7)
-        .padding(.vertical, dense ? 2 : (compact ? 4 : 7))
+        .padding(.vertical, dense ? 1 : (compact ? 4 : 7))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: palette.panelRadius)))
         .overlay(
@@ -762,7 +765,7 @@ public struct MiniTelemetryHUDCard: View {
             } else {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("DECODE tok/s")
+                    Text("\(palette.label("DECODE")) tok/s")
                         .font(.system(size: 8, weight: .semibold, design: palette.mono))
                         .foregroundStyle(palette.textMuted)
                     SparklineView(values: node.isOffline ? [] : node.telemetry.decodeHistory, tint: node.isOffline ? palette.borderStrong : palette.blue, palette: palette)
@@ -771,7 +774,7 @@ public struct MiniTelemetryHUDCard: View {
                         .foregroundStyle(palette.textPrimary)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("PREFILL tok/s")
+                    Text("\(palette.label("PREFILL")) tok/s")
                         .font(.system(size: 8, weight: .semibold, design: palette.mono))
                         .foregroundStyle(palette.textMuted)
                     SparklineView(values: node.isOffline ? [] : node.telemetry.prefillHistory, tint: node.isOffline ? palette.borderStrong : palette.teal, palette: palette)
@@ -837,7 +840,7 @@ public struct CompositorMetricsCard: View {
         VStack(alignment: .leading, spacing: compact ? 1 : 3.5) {
             HStack(spacing: 5) {
                 PanelDot(palette: palette)
-                Text(dense ? "MLX COMPOSITOR" : "MLX COMPOSITOR · NEURALSPLICE-INSPIRED")
+                Text(palette.label(dense ? "MLX COMPOSITOR" : "MLX COMPOSITOR · NEURALSPLICE-INSPIRED"))
                     .font(.system(size: 9.5, weight: .bold, design: palette.mono))
                     .tracking(palette.tracking(0.8))
                     .foregroundStyle(palette.textSecondary)
@@ -990,7 +993,7 @@ public struct TopologyCanvasCard: View {
             HStack {
                 HStack(spacing: 5) {
                     PanelDot(palette: palette)
-                    Text(tight ? "SWARM TOPOLOGY" : "SWARM TOPOLOGY · LIVE DATAFLOW & RESILIENCE")
+                    Text(palette.label(tight ? "SWARM TOPOLOGY" : "SWARM TOPOLOGY · LIVE DATAFLOW & RESILIENCE"))
                         .fixedSize(horizontal: tight, vertical: false)
                         .font(.system(size: 9.5, weight: .bold, design: palette.mono))
                         .tracking(palette.tracking(0.8))
@@ -1179,7 +1182,7 @@ public struct LiveSelfHealFeedCard: View {
                 Circle()
                     .fill(quorum.hasQuorum ? palette.green : palette.amber)
                     .frame(width: 7, height: 7)
-                Text("LIVE SELF-HEAL & EVENT FEED")
+                Text(palette.label("LIVE SELF-HEAL & EVENT FEED"))
                     .font(.system(size: 9.5, weight: .bold, design: palette.mono))
                     .tracking(palette.tracking(0.8))
                     .foregroundStyle(palette.textSecondary)

@@ -422,7 +422,7 @@ public struct TelemetryTopologyView: View {
             // Selected Node Detail Bar (interactive drill-down)
             if let selID = vm.selectedTopologyNodeID, let sel = nodes.first(where: { $0.id == selID }) {
                 HStack(spacing: 12) {
-                    Text("SELECTED: \(sel.displayName)")
+                    Text("\(p.label("SELECTED")): \(sel.displayName)")
                         .font(.system(size: 10.5, weight: .bold, design: p.mono))
                         .foregroundStyle(p.blue)
                     Text("\(sel.computeRole.fullLabel) · \(layers[sel.id] ?? "Standby")")

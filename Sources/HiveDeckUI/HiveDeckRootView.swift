@@ -27,6 +27,7 @@ public struct HiveDeckRootView: View {
                             .frame(height: 31)
                     }
                     headerBar(p: p)
+                        .padding(.leading, windowHeight < 660 ? 78 : 0)
                 }
                 .background(SuiteBacking(.bar))
                 .overlay(alignment: .bottom) { p.border.frame(height: p.hairline) }
@@ -67,7 +68,7 @@ public struct HiveDeckRootView: View {
                     case .fleet:
                         fleetDashboard(p: p)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, p.isNative && windowWidth < 1020 ? 4 : 6)
+                            .padding(.vertical, p.isNative && windowHeight < 660 ? 1 : (p.isNative && windowWidth < 1020 ? 4 : 6))
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     case .chat:
                         HiveDeckChatView(vm: vm, presentationMode: .tab)
@@ -254,7 +255,7 @@ public struct HiveDeckRootView: View {
                         .fixedSize()
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 4)
+                .padding(.vertical, windowHeight < 660 ? 1 : 4)
             }
 
             // Compact two-row header for narrow windows (860x640, 780x560) — all 7 tabs 100% visible, zero clipping
@@ -346,7 +347,7 @@ public struct HiveDeckRootView: View {
             }
 
             // Compact two-row status strip for narrow windows (860x640 & 780x560) — Chat Drawer & + Pair Mac always 100% visible!
-            VStack(alignment: .leading, spacing: p.isNative ? 4 : 7) {
+            VStack(alignment: .leading, spacing: p.isNative ? (windowHeight < 660 ? 1 : 4) : 7) {
                 HStack(spacing: 7) {
                     swarmStatePill(stateColor: stateColor, p: p)
                     modelPill(shortModel: shortModel, p: p)
@@ -368,7 +369,7 @@ public struct HiveDeckRootView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 5)
+            .padding(.vertical, windowHeight < 660 ? 2 : 5)
         }
         .background(Color.clear)
     }
@@ -399,7 +400,7 @@ public struct HiveDeckRootView: View {
 
     private func swarmStatePill(stateColor: Color, p: HiveDeckPalette) -> some View {
         HStack(spacing: 5) {
-            Text(p.isNative ? "SWARM" : "SWARM")
+            Text(p.label("SWARM"))
                 .font(.system(size: 10, weight: .bold, design: p.mono))
                 .foregroundStyle(p.textSecondary)
             Circle().fill(stateColor).frame(width: 6, height: 6)
@@ -412,7 +413,7 @@ public struct HiveDeckRootView: View {
 
     private func modelPill(shortModel: String, p: HiveDeckPalette) -> some View {
         HStack(spacing: 5) {
-            Text("MODEL")
+            Text(p.label("MODEL"))
                 .font(.system(size: 10, weight: .bold, design: p.mono))
                 .foregroundStyle(p.textSecondary)
             Text(shortModel)
@@ -451,7 +452,7 @@ public struct HiveDeckRootView: View {
     private func decodeAndGPUSummary(p: HiveDeckPalette, showBars: Bool) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 5) {
-                Text("DECODE")
+                Text(p.label("DECODE"))
                     .font(.system(size: 10, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textSecondary)
                 Text(String(format: "%.1f tok/s", vm.plan.totalDecodeTokPerSec))
@@ -461,7 +462,7 @@ public struct HiveDeckRootView: View {
             .fixedSize(horizontal: true, vertical: false)
 
             HStack(spacing: 5) {
-                Text("AVG GPU")
+                Text(p.label("AVG GPU"))
                     .font(.system(size: 10, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textSecondary)
                 Text(String(format: "%.0f%%", vm.plan.averageGPUPercent))
@@ -560,7 +561,7 @@ public struct HiveDeckRootView: View {
             let isShort = geo.size.height < 720
             let isNarrowWidth = geo.size.width < 1020
             let slimEarly = p.isNative && geo.size.width < 700
-            let gap: CGFloat = (slimEarly && geo.size.height < 575) ? 1 : (isShort ? 3 : 7)
+            let gap: CGFloat = ((slimEarly && geo.size.height < 575) || (p.isNative && geo.size.height < 475)) ? 1 : (isShort ? 3 : 7)
             let count = visible.count
             // Dynamic equal-width columns: min(max(nodeCount, 1), 4) on wide viewports,
             // 2 columns on narrow windows when 3+ Macs are linked (5+ wraps and scrolls inside the band).
@@ -830,7 +831,7 @@ public struct HiveDeckRootView: View {
 
     private func rolePresetsPill(p: HiveDeckPalette) -> some View {
         HStack(spacing: 4) {
-            Text("PRESETS")
+            Text(p.label("PRESETS"))
                 .font(.system(size: 8.5, weight: .bold, design: p.mono))
                 .foregroundStyle(p.textMuted)
                 .padding(.trailing, 2)

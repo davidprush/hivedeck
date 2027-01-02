@@ -115,7 +115,8 @@ public struct HiveDeckPalette: Sendable {
             "MLX": "MLX", "GPU": "GPU", "KV": "KV", "TLS": "TLS", "TB": "TB", "HUDS": "HUDs", "METAL": "Metal",
             "METAL/IOKIT": "Metal/IOKit", "IOKIT": "IOKit", "MACH": "Mach", "WI-FI": "Wi-Fi", "MAC": "Mac", "MACS": "Macs",
             "OWNER": "Owner", "DOCTOR": "Doctor", "WITNESS": "Witness", "API": "API", "MCP": "MCP", "VRAM": "VRAM",
-            "RDMA": "RDMA", "CLI": "CLI", "HTTP": "HTTP", "TCP": "TCP", "RTT": "RTT", "GB": "GB", "TOK/S": "tok/s"
+            "RDMA": "RDMA", "CLI": "CLI", "HTTP": "HTTP", "TCP": "TCP", "RTT": "RTT", "GB": "GB", "TOK/S": "tok/s",
+            "CPU": "CPU", "HIVEDECK": "HiveDeck", "NEURALSPLICE-INSPIRED": "NeuralSplice-inspired", "RUN_CMD": "run_cmd"
         ]
         return text.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, word in
             let s = String(word)

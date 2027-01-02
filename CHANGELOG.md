@@ -2,7 +2,7 @@
 
 All notable changes to HiveDeck are documented in this file.
 
-## [2.4.0] - 2027-01-01 (Build 222)
+## [2.4.0] - 2027-01-01 (Build 223)
 ### Changed
 - Restyled HiveDeck to the Scintora 1.2.1 interface standard (UI-only):
   - Hand-built AppKit main window (NSWindow with .fullSizeContentView, transparent titlebar, isOpaque = false, clear background) and four-surface behind-window blur (.underWindowBackground, .titlebar, .sidebar, .popover) following active window state.

@@ -4,26 +4,41 @@ import HiveDeckMLX
 
 /// Pure, deterministic viewport breakpoints for the unified viewport-locked Settings + Models grid (HiveDeck 2.2.0).
 public struct SettingsViewportMetrics: Equatable, Sendable {
+    public static let minTwoColumnModelCardWidth: CGFloat = 380
+
     public let compact: Bool
     public let twoColumn: Bool
+    public let narrowPane: Bool
+    public let wrapThemeSegments: Bool
     public let cardPadding: CGFloat
     public let gap: CGFloat
     public let pairingColumnWidth: CGFloat
+    public let catalogAvailableWidth: CGFloat
+    public let catalogColumnCount: Int
 
     public static func compute(size: CGSize) -> SettingsViewportMetrics {
         let compact = size.width < 1020 || size.height < 720
+        let narrowPane = size.width < 680
         let twoColumn = size.width < 860
+        let wrapThemeSegments = size.width < 560
         let cardPadding: CGFloat = compact ? 8 : 10
         let gap: CGFloat = compact ? 6 : 8
-        let usableW = max(320, size.width - gap)
+        let usableW = max(240, size.width - gap)
         let pairingFrac: CGFloat = twoColumn ? 0.43 : 0.37
-        let pairingW = max(260, min(520, floor(usableW * pairingFrac)))
+        let pairingW = narrowPane ? max(240, size.width) : max(260, min(520, floor(usableW * pairingFrac)))
+        let catalogOuterW = narrowPane ? size.width : max(220, size.width - pairingW - gap)
+        let catalogInnerW = max(180, catalogOuterW - cardPadding * 2)
+        let catalogCols = catalogInnerW >= (minTwoColumnModelCardWidth * 2 + gap) ? 2 : 1
         return SettingsViewportMetrics(
             compact: compact,
             twoColumn: twoColumn,
+            narrowPane: narrowPane,
+            wrapThemeSegments: wrapThemeSegments,
             cardPadding: cardPadding,
             gap: gap,
-            pairingColumnWidth: pairingW
+            pairingColumnWidth: pairingW,
+            catalogAvailableWidth: catalogInnerW,
+            catalogColumnCount: catalogCols
         )
     }
 }
@@ -40,7 +55,8 @@ struct FleetCapsuleBadge: View {
             .font(.system(size: 9, weight: .bold, design: palette.mono))
             .foregroundStyle(tint)
             .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
+            .truncationMode(.tail)
+            .minimumScaleFactor(0.8)
             .padding(.horizontal, compact ? 6 : 7)
             .padding(.vertical, compact ? 2 : 2.5)
             .background(tint.opacity(0.14), in: Capsule())
@@ -382,16 +398,34 @@ public struct SettingsTabView: View {
 
         GeometryReader { geo in
             let layout = SettingsViewportMetrics.compute(size: geo.size)
-
-            VStack(alignment: .leading, spacing: layout.gap) {
+            let content = VStack(alignment: .leading, spacing: layout.gap) {
                 MonoSectionHeader(
                     "SETTINGS · MODELS, PAIRING, WEB RESEARCH, API BRIDGE & APPEARANCE",
                     subtitle: "Zero system password prompts · pure userland · 100% MIT Swift",
                     palette: p
                 )
 
-                // BAND 1: Top Live Budget & Scope Row (fixed, no outer scroll)
-                if layout.twoColumn {
+                // BAND 1: Top Live Budget & Scope Row
+                if layout.narrowPane {
+                    VStack(alignment: .leading, spacing: layout.gap) {
+                        compactCombinedBudgetCard(
+                            p: p,
+                            hw: hw,
+                            activeWiredGB: localUsedGB,
+                            headroomGB: localHeadroomGB,
+                            activeCount: activeNodes.count,
+                            pooledBudget: pooledBudget,
+                            pooledTotalRAM: pooledTotalRAM,
+                            layout: layout
+                        )
+                        scopeAndKVPolicyCard(
+                            p: p,
+                            activeCount: activeNodes.count,
+                            pooledTotalRAM: pooledTotalRAM,
+                            layout: layout
+                        )
+                    }
+                } else if layout.twoColumn {
                     HStack(alignment: .top, spacing: layout.gap) {
                         compactCombinedBudgetCard(
                             p: p,
@@ -426,8 +460,14 @@ public struct SettingsTabView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
 
-                // BAND 2: Middle Settings Row (fixed, no outer scroll)
-                if layout.twoColumn {
+                // BAND 2: Middle Settings Row
+                if layout.narrowPane {
+                    VStack(alignment: .leading, spacing: layout.gap) {
+                        webSearchCard(p: p, layout: layout)
+                        localAPIBridgeCard(p: p, layout: layout)
+                        appearanceAndRuntimeCard(p: p, layout: layout)
+                    }
+                } else if layout.twoColumn {
                     VStack(alignment: .leading, spacing: layout.gap) {
                         HStack(alignment: .top, spacing: layout.gap) {
                             webSearchCard(p: p, layout: layout)
@@ -451,15 +491,13 @@ public struct SettingsTabView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
 
-                // BAND 3: Bottom Workspace (fills remaining viewport height; ONLY internal lists scroll)
-                HStack(alignment: .top, spacing: layout.gap) {
-                    PairingCardPanel(vm: vm, compact: layout.compact, internalPeerScroll: true, masksCode: true)
-                        .frame(width: layout.pairingColumnWidth)
-                        .frame(maxHeight: .infinity)
-
+                // BAND 3: Bottom Workspace (stacks cleanly in ScrollView on narrow panes)
+                if layout.narrowPane {
                     VStack(alignment: .leading, spacing: layout.gap) {
+                        PairingCardPanel(vm: vm, compact: true, internalPeerScroll: false, masksCode: true)
+                            .frame(maxWidth: .infinity)
                         verifiedMLXPromptCard(p: p, selectedAssess: selectedAssess, layout: layout)
-
+                            .frame(maxWidth: .infinity)
                         modelCatalogCard(
                             p: p,
                             selectedAssess: selectedAssess,
@@ -467,13 +505,43 @@ public struct SettingsTabView: View {
                             pooledBudget: pooledBudget,
                             layout: layout
                         )
+                        .frame(maxWidth: .infinity, minHeight: 280)
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: layout.gap) {
+                        PairingCardPanel(vm: vm, compact: layout.compact, internalPeerScroll: true, masksCode: true)
+                            .frame(width: layout.pairingColumnWidth)
+                            .frame(maxHeight: .infinity)
+                            .clipped()
+
+                        VStack(alignment: .leading, spacing: layout.gap) {
+                            verifiedMLXPromptCard(p: p, selectedAssess: selectedAssess, layout: layout)
+
+                            modelCatalogCard(
+                                p: p,
+                                selectedAssess: selectedAssess,
+                                activeNodes: activeNodes,
+                                pooledBudget: pooledBudget,
+                                layout: layout
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+
+            if layout.narrowPane {
+                ScrollView(.vertical, showsIndicators: true) {
+                    content
+                        .frame(width: max(200, geo.size.width - 4), alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
     }
 
@@ -711,7 +779,16 @@ public struct SettingsTabView: View {
             }
 
             SuiteSegments(
-                WebSearchProvider.allCases.map { ($0, $0.rawValue) },
+                WebSearchProvider.allCases.map { prov in
+                    let label: String = layout.narrowPane ? {
+                        switch prov {
+                        case .duckDuckGoLite: return "DuckDuckGo"
+                        case .brave: return "Brave"
+                        case .searxng: return "SearXNG"
+                        }
+                    }() : prov.rawValue
+                    return (prov, label)
+                },
                 $vm.webSearchSettings.provider,
                 compact: layout.compact
             )
@@ -829,11 +906,26 @@ public struct SettingsTabView: View {
                     .minimumScaleFactor(0.75)
             }
 
-            SuiteSegments(
-                HiveDeckThemeMode.allCases.map { ($0, $0.title) },
-                Binding(get: { vm.themeMode }, set: { vm.selectTheme($0) }),
-                compact: layout.compact
-            )
+            if layout.wrapThemeSegments {
+                VStack(spacing: 4) {
+                    SuiteSegments(
+                        [HiveDeckThemeMode.system, .dark, .light].map { ($0, $0.title) },
+                        Binding(get: { vm.themeMode }, set: { vm.selectTheme($0) }),
+                        compact: true
+                    )
+                    SuiteSegments(
+                        [HiveDeckThemeMode.huddy, .slate].map { ($0, $0.title) },
+                        Binding(get: { vm.themeMode }, set: { vm.selectTheme($0) }),
+                        compact: true
+                    )
+                }
+            } else {
+                SuiteSegments(
+                    HiveDeckThemeMode.allCases.map { ($0, $0.title) },
+                    Binding(get: { vm.themeMode }, set: { vm.selectTheme($0) }),
+                    compact: layout.compact
+                )
+            }
 
             HStack(spacing: 6) {
                 Text("Telemetry Engine")
@@ -1023,7 +1115,7 @@ public struct SettingsTabView: View {
                     }
                     if let res = vm.lastInferenceResult {
                         HStack(spacing: 8) {
-                            Text(res.usedRealMLX ? "LIVE MLX WORKER" : "STUB WORKER")
+                            Text(p.label(res.usedRealMLX ? "LIVE MLX WORKER" : "STUB WORKER"))
                                 .font(.system(size: 9, weight: .bold, design: p.mono))
                                 .foregroundStyle(p.green)
                             Text(String(format: "Prefill %.1f tok/s · Decode %.1f tok/s · TTFT %.0f ms · %d-bit KV · Draft d%d", res.prefillTokPerSec, res.decodeTokPerSec, res.ttftMs, res.kvBitsUsed, res.draftDepthUsed))
@@ -1071,9 +1163,10 @@ public struct SettingsTabView: View {
         let scopeText = vm.modelAdvisorScope == .pooledSwarm && activeNodes.count > 1
             ? "\(activeNodes.count)-Mac Swarm"
             : "Single Mac"
-        let columns: [GridItem] = layout.twoColumn
-            ? [GridItem(.flexible(), spacing: layout.gap)]
-            : [GridItem(.flexible(), spacing: layout.gap), GridItem(.flexible(), spacing: layout.gap)]
+        let columns: [GridItem] = Array(
+            repeating: GridItem(.flexible(minimum: 180), spacing: layout.gap),
+            count: layout.catalogColumnCount
+        )
 
         return VStack(alignment: .leading, spacing: layout.compact ? 5 : 7) {
             HStack(alignment: .top, spacing: 6) {
@@ -1198,7 +1291,9 @@ public struct SettingsTabView: View {
                     Text(String(format: "%.2f GB", model.estimatedMemoryGB))
                         .font(.system(size: layout.compact ? 11 : 12, weight: .bold, design: p.mono))
                         .foregroundStyle(p.textPrimary)
-                        .fixedSize()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .layoutPriority(1)
                 }
 
                 Text(model.modelID)
@@ -1233,14 +1328,17 @@ public struct SettingsTabView: View {
                     Text(model.isCustomLicense ? "\(model.upstreamLicense) ⚠" : "\(model.upstreamLicense) ✓")
                         .font(.system(size: 9.5, weight: .semibold, design: p.mono))
                         .foregroundStyle(model.isCustomLicense ? p.amber : p.textMuted)
-                        .fixedSize()
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.8)
                 }
             }
             .padding(layout.cardPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? (assess.allowed ? p.green.opacity(0.10) : p.red.opacity(0.10)) : p.surface, in: RoundedRectangle(cornerRadius: p.radius(10)))
+            .background(selected ? (assess.allowed ? p.green.opacity(0.10) : p.red.opacity(0.10)) : p.surface, in: RoundedRectangle(cornerRadius: p.panelRadius))
+            .clipShape(RoundedRectangle(cornerRadius: p.panelRadius))
             .overlay(
-                RoundedRectangle(cornerRadius: p.radius(10))
+                RoundedRectangle(cornerRadius: p.panelRadius)
                     .stroke(selected ? (assess.allowed ? p.green : p.red) : p.border, lineWidth: selected ? 1.4 : p.hairline)
             )
         }

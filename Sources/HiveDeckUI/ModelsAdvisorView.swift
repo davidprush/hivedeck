@@ -239,7 +239,7 @@ public struct ModelsAdvisorView: View {
                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textMuted)
                 Spacer()
-                Text("UNIFIED TRUTH")
+                Text(p.label("UNIFIED TRUTH"))
                     .font(.system(size: 9, weight: .bold, design: p.mono))
                     .foregroundStyle(p.blue)
             }
@@ -277,11 +277,11 @@ public struct ModelsAdvisorView: View {
         let fraction = min(1.0, selectedGB / max(pooledBudget, 1.0))
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("POOLED \(max(1, activeCount))-MAC SWARM BUDGET (ONLINE)")
+                Text(p.label("POOLED \(max(1, activeCount))-MAC SWARM BUDGET (ONLINE)"))
                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textMuted)
                 Spacer()
-                Text(activeCount > 1 ? "UNLOCKED IN 2.1.0" : "SOLO NODE")
+                Text(p.label(activeCount > 1 ? "UNLOCKED IN 2.1.0" : "SOLO NODE"))
                     .font(.system(size: 9, weight: .bold, design: p.mono))
                     .foregroundStyle(activeCount > 1 ? p.green : p.textMuted)
             }
@@ -316,11 +316,11 @@ public struct ModelsAdvisorView: View {
     private func scopeAndKVPolicyCard(p: HiveDeckPalette, activeCount: Int, pooledTotalRAM: Double) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("ACTIVE SCOPE & KV POLICY")
+                Text(p.label("ACTIVE SCOPE & KV POLICY"))
                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textMuted)
                 Spacer()
-                Text("ADAPTIVE")
+                Text(p.label("ADAPTIVE"))
                     .font(.system(size: 9, weight: .bold, design: p.mono))
                     .foregroundStyle(p.purple)
             }

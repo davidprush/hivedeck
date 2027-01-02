@@ -19,7 +19,7 @@ public struct ProjectWorkspaceView: View {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     PanelDot(palette: p)
-                    Text("SCOPED PROJECT WORKSPACE")
+                    Text(p.label("SCOPED PROJECT WORKSPACE"))
                         .font(.system(size: 10.5, weight: .bold, design: p.mono))
                         .tracking(p.tracking(0.8))
                         .foregroundStyle(p.textPrimary)
@@ -126,7 +126,7 @@ public struct ProjectWorkspaceView: View {
                         // Inline Proposed Patches (Unified Diff + Approve / Reject / One-Click Undo)
                         if !vm.workspacePatches.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("PROPOSED PATCHES · INLINE DIFF APPROVAL")
+                                Text(p.label("PROPOSED PATCHES · INLINE DIFF APPROVAL"))
                                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                                     .foregroundStyle(p.textSecondary)
                                 ForEach(vm.workspacePatches) { patch in
@@ -138,7 +138,7 @@ public struct ProjectWorkspaceView: View {
                         // Sandboxed run_cmd Per-Command Approval Cards
                         if !vm.workspaceCommands.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("SANDBOXED RUN_CMD · EXPLICIT PER-COMMAND APPROVAL")
+                                Text(p.label("SANDBOXED RUN_CMD · EXPLICIT PER-COMMAND APPROVAL"))
                                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                                     .foregroundStyle(p.textSecondary)
                                 ForEach(vm.workspaceCommands) { cmd in
@@ -165,7 +165,7 @@ public struct ProjectWorkspaceView: View {
 
                             if !vm.workspaceSearchHits.isEmpty {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("SEARCH HITS (\(vm.workspaceSearchHits.count))")
+                                    Text("\(p.label("SEARCH HITS")) (\(vm.workspaceSearchHits.count))")
                                         .font(.system(size: 9, weight: .bold, design: p.mono))
                                         .foregroundStyle(p.textMuted)
                                     ForEach(vm.workspaceSearchHits.prefix(6)) { hit in
@@ -187,7 +187,7 @@ public struct ProjectWorkspaceView: View {
 
                             if !vm.workspaceFiles.isEmpty {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("WORKSPACE TREE (\(vm.workspaceFiles.count) items)")
+                                    Text("\(p.label("WORKSPACE TREE")) (\(vm.workspaceFiles.count) items)")
                                         .font(.system(size: 9, weight: .bold, design: p.mono))
                                         .foregroundStyle(p.textMuted)
                                     ForEach(vm.workspaceFiles.prefix(12)) { entry in

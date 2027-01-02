@@ -110,7 +110,7 @@ public struct HiveDeckChatView: View {
             HStack(spacing: 8) {
                 Circle().fill(vm.isRunningInference ? p.amber : (assessment.allowed ? p.green : p.red)).frame(width: 7, height: 7)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(presentationMode == .drawer ? "LIVE MLX CHAT DRAWER" : "HIVEDECK MLX CHAT")
+                    Text(p.label(presentationMode == .drawer ? "LIVE MLX CHAT DRAWER" : "HIVEDECK MLX CHAT"))
                         .font(.system(size: 10.5, weight: .bold, design: p.mono))
                         .tracking(p.tracking(0.9))
                         .foregroundStyle(p.textPrimary)
