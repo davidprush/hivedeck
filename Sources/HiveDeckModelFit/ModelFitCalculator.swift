@@ -316,13 +316,17 @@ public enum ModelFitCalculator {
         let baseMax: Double
         let isRough: Bool
 
+        let smallModel = model.resolvedWeightsGB <= 1.0
         if let chip = ChipBandwidthTable.lookup(chipName: hardware.chipName) {
             let activeBytes = max(0.35, model.resolvedWeightsGB * model.activeParameterFraction) * 1_073_741_824.0
             let rawTokPerSec = (chip.memoryBandwidthGBs * 1_000_000_000.0) / activeBytes
             let calibrated = rawTokPerSec * 0.72 * contextFactor
-            baseMin = max(1.0, calibrated * 0.82 * thermalLow)
-            baseMax = max(baseMin + 1.0, calibrated * 1.15 * thermalHigh)
-            isRough = false
+            // Small models vary widely between Chat and the CLI/worker path; keep a wider rough band.
+            let lowFactor = smallModel ? 0.75 : 0.82
+            let highFactor = smallModel ? 1.20 : 1.15
+            baseMin = max(1.0, calibrated * lowFactor * thermalLow)
+            baseMax = max(baseMin + 1.0, calibrated * highFactor * thermalHigh)
+            isRough = smallModel
         } else if let lo = model.fallbackMinTokPerSec, let hi = model.fallbackMaxTokPerSec, lo > 0, hi >= lo {
             baseMin = max(1.0, lo * contextFactor * thermalLow)
             baseMax = max(baseMin + 1.0, hi * contextFactor * thermalHigh)
@@ -360,7 +364,8 @@ public enum ModelFitCalculator {
             maxTokPerSec: baseMax,
             source: .estimated,
             isRoughEstimate: isRough,
-            sampleCount: 0
+            sampleCount: 0,
+            note: smallModel ? "small-model estimate; a busy Mac can drop to about 130 tok/s" : nil
         )
     }
 

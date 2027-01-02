@@ -210,7 +210,7 @@ public struct PairingCardPanel: View {
                     Button {
                         vm.pairManually()
                     } label: {
-                        Text(vm.isPairingInFlight ? "Pairing…" : "Pair Now")
+                        Text(vm.isPairingInFlight ? "Pairing…" : "Pair now")
                             .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -288,7 +288,7 @@ public struct PairingCardPanel: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
                         Spacer(minLength: 4)
-                        Button("Fill Host") {
+                        Button("Fill host") {
                             vm.manualHost = peer.host
                             if peer.port > 0 { vm.manualPort = String(peer.port) }
                         }
@@ -322,7 +322,7 @@ public struct ResilienceTabView: View {
             MonoSectionHeader("RESILIENCE · OWNER / DOCTOR / WITNESS", subtitle: vm.quorumStatus.summary, palette: p)
 
             HStack(spacing: 10) {
-                Button("Run Doctor Health Audit") { vm.runDoctorAudit() }
+                Button("Run doctor health audit") { vm.runDoctorAudit() }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
@@ -330,7 +330,7 @@ public struct ResilienceTabView: View {
                     .background(p.blue, in: RoundedRectangle(cornerRadius: 6))
                     .buttonStyle(.plain)
 
-                Button("Simulate Worker Drop (Self-Heal Gate)") { vm.triggerSelfHealSimulation() }
+                Button("Simulate worker drop (self-heal gate)") { vm.triggerSelfHealSimulation() }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(p.amber)
                     .padding(.horizontal, 14)
@@ -907,7 +907,7 @@ public struct SettingsTabView: View {
             Group {
                 if vm.webSearchSettings.provider == .brave {
                     HStack(spacing: 6) {
-                        Text("Brave API Key")
+                        Text("Brave API key")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(p.textPrimary)
                             .fixedSize()
@@ -970,7 +970,7 @@ public struct SettingsTabView: View {
             )
 
             SuiteSwitch(
-                "Enable MCP Server Endpoint",
+                "Enable MCP server endpoint",
                 "POST /mcp JSON-RPC 2.0 tools honoring workspace & memory guardrails",
                 divider: false,
                 compact: layout.compact,
@@ -1033,7 +1033,7 @@ public struct SettingsTabView: View {
             }
 
             HStack(spacing: 6) {
-                Text("Telemetry Engine")
+                Text("Telemetry engine")
                     .font(.system(size: layout.compact ? 10.5 : 11.5, weight: .semibold))
                     .foregroundStyle(p.textPrimary)
                     .fixedSize()
@@ -1049,7 +1049,7 @@ public struct SettingsTabView: View {
 
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Local Fleet State")
+                    Text("Local fleet state")
                         .font(.system(size: layout.compact ? 10.5 : 11.5, weight: .semibold))
                         .foregroundStyle(p.textPrimary)
                     Text("Clear saved peers, rotate cluster key, and return this Mac to solo mode")
@@ -1177,7 +1177,7 @@ public struct SettingsTabView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
-                        Text("Run Parity Gate")
+                        Text("Run parity gate")
                     }
                     .font(.system(size: layout.compact ? 10.5 : 11.5, weight: .semibold))
                     .foregroundStyle(p.green)
@@ -1331,7 +1331,7 @@ public struct SettingsTabView: View {
                     }
                     Spacer(minLength: 4)
                     if vm.modelAdvisorScope == .singleMac && activeNodes.count > 1 && pooledBudget >= selectedAssess.totalRequiredGB {
-                        Button("Unlock in Swarm") {
+                        Button("Unlock in swarm") {
                             vm.setModelAdvisorScope(.pooledSwarm)
                         }
                         .font(.system(size: 10, weight: .semibold))
@@ -1342,7 +1342,7 @@ public struct SettingsTabView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.green.opacity(0.45), lineWidth: p.hairline))
                         .buttonStyle(.plain)
                     }
-                    Button("Use Recommended") {
+                    Button("Use recommended") {
                         vm.switchToRecommendedModel()
                     }
                     .font(.system(size: 10, weight: .bold))

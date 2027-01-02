@@ -220,6 +220,10 @@ public struct HiveDeckChatMessage: Identifiable, Equatable, Sendable {
 /// 2) Collapsible Fleet slide-over drawer,
 /// 3) Pop-out native macOS Window("HiveDeck Chat").
 public struct HiveDeckChatView: View {
+    private var latestReplyMetrics: ChatTurnMetrics? {
+        vm.chatMessages.last(where: { $0.role == .assistant })?.metrics
+    }
+
     @Bindable var vm: SwarmViewModel
     let presentationMode: PresentationMode
     /// Narrow windows in the new Dark and Light looks: the model line gets its own row so it is not cut off.
@@ -317,7 +321,7 @@ public struct HiveDeckChatView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.right.square")
                                 .font(.system(size: 10))
-                            Text("Pop Out")
+                            Text("Pop out")
                                 .font(.system(size: 10, weight: .semibold, design: p.mono))
                         }
                         .foregroundStyle(p.blue)
@@ -354,9 +358,9 @@ public struct HiveDeckChatView: View {
 
             // Live Context & Telemetry bar (tok/s, TTFT, wired VRAM %, KV-cache size)
             HStack(spacing: narrow ? 6 : 8) {
-                metricPill(label: "DECODE", value: String(format: "%.1f tok/s", vm.liveTelemetry.decodeTokPerSec > 0 ? vm.liveTelemetry.decodeTokPerSec : vm.plan.totalDecodeTokPerSec), tint: p.blue, p: p)
+                metricPill(label: "DECODE", value: latestReplyMetrics?.formattedTokPerSec ?? "—", tint: p.blue, p: p)
                 if !narrow {
-                    metricPill(label: "TTFT", value: String(format: "%.0f ms", vm.liveTelemetry.ttftMs), tint: p.green, p: p)
+                    metricPill(label: "TTFT", value: latestReplyMetrics?.formattedTTFT ?? "—", tint: p.green, p: p)
                     metricPill(label: "VRAM", value: String(format: "%.0f%%", vm.liveTelemetry.wiredVRAMPercent), tint: vm.liveTelemetry.wiredVRAMPercent > 85 ? p.amber : p.textPrimary, p: p)
                     metricPill(label: "KV 4-BIT", value: String(format: "%.0f MB", vm.liveTelemetry.kvCacheMB), tint: p.purple, p: p)
                 } else {
@@ -366,7 +370,7 @@ public struct HiveDeckChatView: View {
                 Spacer(minLength: 0)
             }
 
-            // Hard Memory Guardrail Banner with one-click Switch to Recommended Model
+            // Hard Memory Guardrail Banner with one-click Switch to recommended model
             if !assessment.allowed {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.shield.fill")
@@ -392,7 +396,7 @@ public struct HiveDeckChatView: View {
                             .lineLimit(2)
                     }
                     Spacer()
-                    Button("Switch to Recommended Model") {
+                    Button("Switch to recommended model") {
                         vm.switchToRecommendedModel()
                     }
                     .font(.system(size: 10, weight: .bold))

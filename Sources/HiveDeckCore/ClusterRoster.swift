@@ -20,7 +20,8 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
     public var lastSeen: Date
     public var telemetry: NodeTelemetrySnapshot
     public var footnote: String
-    public var localModelsEnabled: Bool
+    /// Nil when a legacy roster omitted the field. Merge keeps the locally known value in that case.
+    public var localModelsEnabled: Bool?
 
     public init(
         nodeID: String,
@@ -40,7 +41,7 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
         lastSeen: Date = Date(),
         telemetry: NodeTelemetrySnapshot = NodeTelemetrySnapshot(),
         footnote: String = "",
-        localModelsEnabled: Bool = true
+        localModelsEnabled: Bool? = true
     ) {
         self.nodeID = nodeID
         self.displayName = displayName
@@ -88,7 +89,7 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
         lastSeen = try c.decode(Date.self, forKey: .lastSeen)
         telemetry = try c.decode(NodeTelemetrySnapshot.self, forKey: .telemetry)
         footnote = try c.decode(String.self, forKey: .footnote)
-        localModelsEnabled = try c.decodeIfPresent(Bool.self, forKey: .localModelsEnabled) ?? true
+        localModelsEnabled = try c.decodeIfPresent(Bool.self, forKey: .localModelsEnabled)
     }
 
     public init(from node: SwarmNode, publicKeyBase64: String = "") {
@@ -134,7 +135,7 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
             footnote: isLocal
                 ? "this Mac · runs HiveDeck"
                 : ((footnote.isEmpty || footnote.lowercased().contains("this mac")) ? "paired · TLS pinned" : footnote),
-            localModelsEnabled: localModelsEnabled
+            localModelsEnabled: localModelsEnabled ?? true
         )
     }
 }
@@ -228,7 +229,10 @@ public extension SwarmPlan {
                 }
                 if let prev = existingByID[node.id] {
                     // Local Mac's own localModelsEnabled capability flag is always authoritative.
+                    // A legacy roster that omitted the field must not re-enable a paired Mac this Mac already disabled.
                     if node.isLocal {
+                        node.localModelsEnabled = prev.localModelsEnabled
+                    } else if member.localModelsEnabled == nil {
                         node.localModelsEnabled = prev.localModelsEnabled
                     }
                     // Reachability is determined by local probes/traffic; never regress a live active peer to OFFLINE from another peer's stale snapshot.

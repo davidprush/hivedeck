@@ -18,6 +18,7 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var mainWindow: NSWindow?
     private var chatPopoutWindow: NSWindow?
     private var appNapToken: NSObjectProtocol?
+    private var realTurnTempDir: URL?
 
     static func run() -> Never {
         let app = NSApplication.shared
@@ -101,6 +102,7 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let tmpDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("hivedeck-real-turn-\(UUID().uuidString)", isDirectory: true)
             try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            realTurnTempDir = tmpDir
             isolatedStore = FleetPersistenceStore(storeURL: tmpDir.appendingPathComponent("fleet.json"))
         } else {
             isolatedStore = nil
@@ -176,6 +178,13 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
 
         if let realOutPath = realTurnSnapshotPath, let vm {
+            let reportExists = realTurnReportPath.map { !RealTurnOutputPolicy.canWrite(to: $0) } ?? false
+            if !RealTurnOutputPolicy.canWrite(to: realOutPath) || reportExists {
+                fputs("[HiveDeck] Real turn refused: output file already exists\n", stderr)
+                RealTurnOutputPolicy.removeTemporaryDirectory(realTurnTempDir)
+                realTurnTempDir = nil
+                exit(2)
+            }
             let hosting = NSHostingView(
                 rootView: HiveDeckRootView(vm: vm, inlineSheetsForSnapshot: true)
                     .frame(width: desiredSize.width, height: desiredSize.height)
@@ -234,13 +243,13 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         rep.size = bounds.size
                         hosting.cacheDisplay(in: bounds, to: rep)
                         if let png = rep.representation(using: .png, properties: [:]) {
-                            try? png.write(to: URL(fileURLWithPath: realOutPath))
+                            if RealTurnOutputPolicy.canWrite(to: realOutPath) { try? png.write(to: URL(fileURLWithPath: realOutPath)) }
                         }
                     }
                 } else if let rep = hosting.bitmapImageRepForCachingDisplay(in: bounds) {
                     hosting.cacheDisplay(in: bounds, to: rep)
                     if let png = rep.representation(using: .png, properties: [:]) {
-                        try? png.write(to: URL(fileURLWithPath: realOutPath))
+                        if RealTurnOutputPolicy.canWrite(to: realOutPath) { try? png.write(to: URL(fileURLWithPath: realOutPath)) }
                     }
                 }
 
@@ -289,11 +298,13 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         ]
                     }
                     if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
-                        try? data.write(to: URL(fileURLWithPath: reportPath))
+                        if RealTurnOutputPolicy.canWrite(to: reportPath) { try? data.write(to: URL(fileURLWithPath: reportPath)) }
                     }
                 }
 
                 vm.stopTimers()
+                RealTurnOutputPolicy.removeTemporaryDirectory(self.realTurnTempDir)
+                self.realTurnTempDir = nil
                 NSApp.terminate(nil)
             }
             return
@@ -435,6 +446,8 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationWillTerminate(_ notification: Notification) {
         vm?.stopTimers()
+        RealTurnOutputPolicy.removeTemporaryDirectory(realTurnTempDir)
+        realTurnTempDir = nil
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

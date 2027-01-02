@@ -68,7 +68,7 @@ public struct ModelsAdvisorView: View {
                     }
                     Spacer(minLength: 8)
                     if vm.modelAdvisorScope == .singleMac && activeNodes.count > 1 && pooledBudget >= selectedAssess.totalRequiredGB {
-                        Button("Unlock in Swarm Scope") {
+                        Button("Unlock in swarm scope") {
                             vm.setModelAdvisorScope(.pooledSwarm)
                         }
                         .font(.system(size: 11, weight: .semibold))
@@ -79,7 +79,7 @@ public struct ModelsAdvisorView: View {
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.green.opacity(0.45), lineWidth: p.hairline))
                         .buttonStyle(.plain)
                     }
-                    Button("Switch to Recommended Model") {
+                    Button("Switch to recommended model") {
                         vm.switchToRecommendedModel()
                     }
                     .font(.system(size: 11.5, weight: .bold))
@@ -136,7 +136,7 @@ public struct ModelsAdvisorView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
-                            Text("Run Parity Gate")
+                            Text("Run parity gate")
                         }
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(p.green)
@@ -730,14 +730,17 @@ public struct ModelFitMatrixView: View {
 
             if let speed = fit.speedEstimate, fit.category != .excludedByPolicy && fit.category != .unknown {
                 Text("\(speed.formattedRange) · \(speed.sourceLabel)")
-                    .font(.system(size: 8.5, design: p.mono))
+                    .font(.system(size: 10, design: p.mono))
                     .foregroundStyle(fit.category == .doesNotFit ? p.textMuted : p.textPrimary)
-                    .lineLimit(1)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text(fit.reason)
-                    .font(.system(size: 8))
+                    .font(.system(size: 11))
                     .foregroundStyle(fit.category == .doesNotFit ? p.red.opacity(0.9) : p.textMuted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(6)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(fit.reason)
                     .font(.system(size: 8.5))

@@ -264,7 +264,7 @@ public struct ProjectWorkspaceView: View {
                         .background(p.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
                         .buttonStyle(.plain)
                 } else if patch.status == .approved && patch.hasUndoSnapshot {
-                    Button("Undo Snapshot") { vm.undoWorkspacePatch(id: patch.id) }
+                    Button("Undo snapshot") { vm.undoWorkspacePatch(id: patch.id) }
                         .font(.system(size: 10, weight: .bold, design: p.mono))
                         .foregroundStyle(p.amber)
                         .padding(.horizontal, 9)
@@ -334,7 +334,7 @@ public struct ProjectWorkspaceView: View {
 
             if cmd.status == .pendingApproval {
                 HStack(spacing: 8) {
-                    Button("Approve & Run") { vm.approveWorkspaceCommand(id: cmd.id) }
+                    Button("Approve & run") { vm.approveWorkspaceCommand(id: cmd.id) }
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)

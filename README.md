@@ -7,13 +7,13 @@ Native macOS desktop app for Apple Silicon that links your Macs into a pure-user
 ![Stack](https://img.shields.io/badge/Stack-Swift%206%20%7C%20SwiftUI%20%7C%20MLX-F05138)
 ![License](https://img.shields.io/github/license/davidprush/hivedeck?label=License)
 
-![HiveDeck Fleet control surface with two-layer roles, live GPU HUDs, and swarm topology (Dark)](docs/screenshots/2.4.0/v240-fleet-dark.png)
+![HiveDeck Chat after a real isolated-worker reply (Dark)](docs/screenshots/2.5.0/v250-b227-chat-real-final-dark.png)
 
 ## At a Glance
 
 | Field | Value |
 | :--- | :--- |
-| **Current Release** | `v2.4.0` (build `224`) |
+| **Current Release** | `v2.5.0` (build `227`) |
 | **Platform** | macOS 15+ (Apple Silicon / `arm64`) |
 | **Stack** | Swift 6.2, SwiftUI, AppKit, Metal, `mlx-swift` / `mlx-swift-lm` |
 | **Executables** | `HiveDeck` (GUI), `HiveDeckWorker` (isolated MLX worker), `HiveDeckPeerCLI` |
@@ -35,25 +35,21 @@ Running local LLMs across multiple Apple Silicon Macs usually means juggling Pyt
 
 ## Screenshots
 
-| Fleet (Light) | Live Swarm Topology (Dark) |
+| Chat after a real reply (Light) | Model-fit advisor (Dark) |
 | :---: | :---: |
-| ![HiveDeck Fleet (Light)](docs/screenshots/2.4.0/v240-fleet-light.png) | ![HiveDeck Live Swarm Topology (Dark)](docs/screenshots/2.4.0/v240-telemetry-dark.png) |
+| ![HiveDeck Chat after a real isolated-worker reply (Light)](docs/screenshots/2.5.0/v250-b227-chat-real-final-light.png) | ![HiveDeck model-fit advisor (Dark)](docs/screenshots/2.5.0/v250-b227-fit-readable-dark.png) |
 
-| Live Swarm Topology (Light) | Unified Settings & Models (Dark) |
-| :---: | :---: |
-| ![HiveDeck Live Swarm Topology (Light)](docs/screenshots/2.4.0/v240-telemetry-light.png) | ![HiveDeck Unified Settings & Models (Dark)](docs/screenshots/2.4.0/v240-settings-dark.png) |
-
-| Unified Settings & Models (Light) |
+| Model-fit advisor (Light) |
 | :---: |
-| ![HiveDeck Unified Settings & Models (Light)](docs/screenshots/2.4.0/v240-settings-light.png) |
+| ![HiveDeck model-fit advisor (Light)](docs/screenshots/2.5.0/v250-b227-fit-readable-light.png) |
 
 ## Requirements & Installation
 
 - **Requirements:** Apple Silicon Mac (`arm64`), macOS 15.0 or later.
-- **Prebuilt DMG:** Download `HiveDeck-2.4.0.dmg` and `HiveDeck-2.4.0.dmg.sha256` from [GitHub Releases](https://github.com/davidprush/hivedeck/releases), verify the checksum, and drag `HiveDeck.app` into `/Applications`.
+- **Prebuilt DMG:** Download `HiveDeck-2.5.0.dmg` and `HiveDeck-2.5.0.dmg.sha256` from [GitHub Releases](https://github.com/davidprush/hivedeck/releases), verify the checksum, and drag `HiveDeck.app` into `/Applications`.
 
 ```zsh
-shasum -a 256 -c HiveDeck-2.4.0.dmg.sha256
+shasum -a 256 -c HiveDeck-2.5.0.dmg.sha256
 ```
 
 ## Quick Start & Usage
@@ -71,13 +67,13 @@ Test Suite 'All tests' passed ...
 Executed ... tests, with 0 failures (0 unexpected)
 ```
 
-Build a standalone release `HiveDeck.app` and `HiveDeck-2.4.0.dmg`:
+Build a standalone release `HiveDeck.app` and `HiveDeck-2.5.0.dmg`:
 
 ```zsh
 ./scripts/build_dmg.sh
 ```
 
-**Expected output:** `dist/HiveDeck-2.4.0.dmg` and `dist/HiveDeck-2.4.0.dmg.sha256` created, ad-hoc signed, with `mlx.metallib`, `LICENSE`, `NOTICE`, and `LICENSES/` bundled inside `HiveDeck.app`.
+**Expected output:** `dist/HiveDeck-2.5.0.dmg` and `dist/HiveDeck-2.5.0.dmg.sha256` created, ad-hoc signed, with `mlx.metallib`, `LICENSE`, `NOTICE`, and `LICENSES/` bundled inside `HiveDeck.app`.
 
 ## Architecture & Repository Layout
 
@@ -97,7 +93,7 @@ HiveDeck/
 ├── Tests/HiveDeckTests/          # Unit & integration test suite
 ├── Resources/                    # App icons and bundled assets
 ├── scripts/                      # build_dmg.sh & DMG verification scripts
-├── docs/screenshots/             # Curated 2.4.0 Light/Dark Retina screenshots
+├── docs/screenshots/             # Curated 2.5.0 Light/Dark Retina screenshots
 ├── LICENSE, NOTICE, LICENSES/    # MIT license & full upstream dependency attributions
 ├── CONTRIBUTING.md               # Contribution & verification standards
 └── GROK_CONTEXT.md               # Machine-oriented architecture & agent context

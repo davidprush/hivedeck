@@ -507,7 +507,7 @@ extension SwarmViewModel {
         return ModelFitCalculator.assess(
             model: model.toFitCatalogSpec(),
             hardware: hw,
-            contextTokens: advisorContextTokens,
+            contextTokens: advisorContextOverrideTokens ?? model.recommendedContextTokens,
             kvBits: preferredKVBits ?? 4,
             catalog: catalogSpecs,
             calibrationStore: speedCalibrationStore

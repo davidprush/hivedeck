@@ -265,13 +265,15 @@ public struct SpeedEstimate: Codable, Equatable, Sendable {
     public let source: SpeedEstimateSource
     public let isRoughEstimate: Bool
     public let sampleCount: Int
+    public let note: String?
 
     public init(
         minTokPerSec: Double,
         maxTokPerSec: Double,
         source: SpeedEstimateSource,
         isRoughEstimate: Bool = false,
-        sampleCount: Int = 0
+        sampleCount: Int = 0,
+        note: String? = nil
     ) {
         let lo = max(0.1, min(minTokPerSec, maxTokPerSec))
         let hi = max(lo, max(minTokPerSec, maxTokPerSec))
@@ -280,6 +282,7 @@ public struct SpeedEstimate: Codable, Equatable, Sendable {
         self.source = source
         self.isRoughEstimate = isRoughEstimate
         self.sampleCount = sampleCount
+        self.note = note
     }
 
     public var formattedRange: String {
@@ -293,7 +296,9 @@ public struct SpeedEstimate: Codable, Equatable, Sendable {
         if source == .basedOnRecentReplies {
             return "Based on recent replies"
         }
-        return isRoughEstimate ? "Estimated (rough)" : "Estimated"
+        let base = isRoughEstimate ? "Estimated (rough)" : "Estimated"
+        if let note, !note.isEmpty { return "\(base) · \(note)" }
+        return base
     }
 }
 

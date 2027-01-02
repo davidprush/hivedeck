@@ -242,6 +242,9 @@ public final class SwarmViewModel {
     private var heartbeatCounter: Int = 0
     private var probeTickCounter: Int = 0
     private var clusterID: String = UUID().uuidString
+    /// Cluster IDs this Mac left. A delayed removal roster from one of them must not unenroll this Mac again after it re-pairs.
+    private var retiredClusterIDs: Set<String> = []
+    private var clusterKeyRotation: Task<Void, Never>?
     private var isMeshSyncInFlight: Bool = false
     private var missedProbeCounts: [String: Int] = [:]
     private var lastAuthenticatedContact: [String: Date] = [:]
@@ -676,7 +679,8 @@ public final class SwarmViewModel {
             Task { @MainActor in
                 guard let self else { return }
                 // A path without an interface can still be known: the connection itself stayed on this Mac.
-                let onThisMac = linkType == .unknown && self.discovery.currentPath(for: peerID) == .loopback
+                let hostIsLoopback = host.lowercased() == "localhost" || host.hasPrefix("127.") || host == "::1"
+                let onThisMac = linkType == .unknown && (hostIsLoopback || self.discovery.currentPath(for: peerID) == .loopback)
                 self.applyPeerPathInUse(peerID: peerID, host: host, port: port, linkType: onThisMac ? .loopback : linkType)
             }
         }
@@ -711,6 +715,12 @@ public final class SwarmViewModel {
                 guard let self else { return }
                 // Hard invariant: if a higher-epoch authenticated roster omits this Mac, we were removed/unenrolled.
                 // Never adopt the sender's node list without self — cleanly unenroll to a solo 1-Mac swarm!
+                if !incomingRoster.excludesLocalNode(self.identity.nodeID) {
+                    self.retiredClusterIDs.remove(incomingRoster.clusterID)
+                }
+                if !forceAdopt && incomingRoster.excludesLocalNode(self.identity.nodeID) && self.retiredClusterIDs.contains(incomingRoster.clusterID) {
+                    return
+                }
                 if !forceAdopt && incomingRoster.epoch > self.plan.revision && incomingRoster.excludesLocalNode(self.identity.nodeID) {
                     self.unenrollToSolo(reason: "Unenrolled from remote swarm · running solo")
                     return
@@ -996,7 +1006,20 @@ public final class SwarmViewModel {
         Task {
             defer { self.isPairingInFlight = false }
             do {
-                let result = try await discovery.pairWithAddresses(hosts: hosts, port: port, code: code)
+                await self.waitForClusterKeyRotation()
+                var result: PairedPeerResult
+                var attempt = 0
+                while true {
+                    do {
+                        result = try await discovery.pairWithAddresses(hosts: hosts, port: port, code: code)
+                        break
+                    } catch {
+                        attempt += 1
+                        // The peer may still be rebinding its listener after rotating its cluster key.
+                        if attempt >= 12 { throw error }
+                        try await Task.sleep(for: .milliseconds(150))
+                    }
+                }
                 let winningHost = result.node.hostAddress
                 let remoteEpoch = result.verifiedRoster?.payload.epoch ?? 0
                 let newEpoch = max(self.plan.revision, remoteEpoch) + 1
@@ -1284,7 +1307,11 @@ public final class SwarmViewModel {
         discovery.removeAllPeers()
         missedProbeCounts.removeAll()
         lastAuthenticatedContact.removeAll()
+        retiredClusterIDs.insert(clusterID)
         clusterID = UUID().uuidString
+        // Close the listener before this Mac is visible as solo, so a re-pair cannot land on the old cluster key
+        // and then lose it when the delayed rotation restarts the listener.
+        discovery.suspendHostingKeepingPort()
 
         plan.nodes = [localNode]
         plan.distributionMode = .singleNode
@@ -1298,10 +1325,15 @@ public final class SwarmViewModel {
         }
         persistFleet()
 
-        Task {
+        clusterKeyRotation = Task {
             await discovery.rotateClusterPSK()
             self.persistFleet()
         }
+    }
+
+    /// Waits until the cluster-key rotation started by unenroll has rebound the listener.
+    public func waitForClusterKeyRotation() async {
+        await clusterKeyRotation?.value
     }
 
     /// One-click Settings action to clear saved fleet peers and reset this Mac to a clean solo swarm.

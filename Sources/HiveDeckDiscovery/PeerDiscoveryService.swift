@@ -519,7 +519,7 @@ public final class PeerDiscoveryService: @unchecked Sendable {
         let fresh = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let (isHosting, port, code) = lock.withLock { () -> (Bool, UInt16, String?) in
             self.clusterPSK = fresh
-            return (self.listener != nil, self.listeningPort, self.activePairingSession?.code)
+            return (self.listener != nil || self.listeningPort > 0, self.listeningPort, self.activePairingSession?.code)
         }
         if isHosting {
             _ = try? await startHosting(port: port, fixedPairingCode: code, advertiseBonjour: false)
@@ -682,6 +682,15 @@ public final class PeerDiscoveryService: @unchecked Sendable {
             listener?.cancel()
             listener = nil
             listeningPort = 0
+        }
+    }
+
+    /// Stops accepting connections while a cluster-key rotation rebinds the same port.
+    /// Keeps the published port so a peer that reads it during the brief gap still dials the right port.
+    public func suspendHostingKeepingPort() {
+        lock.withLock {
+            listener?.cancel()
+            listener = nil
         }
     }
 

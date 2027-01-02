@@ -100,11 +100,11 @@ public final class HiveDeckMenuBar: NSObject, NSMenuItemValidation {
             actionItem("Toggle chat drawer", "d") {
                 vm.isChatDrawerOpen.toggle()
             },
-            actionItem("Pop Out Chat Window", "d", [.command, .shift]) {
+            actionItem("Pop out chat window", "d", [.command, .shift]) {
                 vm.onOpenChatPopout?()
             },
             sep(),
-            actionItem("Run Doctor Health Audit", "r") {
+            actionItem("Run doctor health audit", "r") {
                 vm.runDoctorAudit()
             },
             sep(),

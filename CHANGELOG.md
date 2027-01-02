@@ -2,6 +2,15 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.5.0] - 2027-01-02 (Build 227)
+### Fixed
+- **Re-pairing after unenroll:** Closed the listener as soon as a Mac unenrolls, kept the published port, and restarted it only after the cluster key rotation finished. Pairing waits for a local rotation and retries briefly while a peer is rebinding. A delayed removal roster from a cluster this Mac already left is ignored, and a loopback host is not relabeled unknown when path evidence expires.
+- **Legacy rosters:** A roster that omits localModelsEnabled no longer re-enables a paired Mac this Mac already disabled. The missing field decodes as unknown and merge keeps the locally known value; it defaults to enabled only when the peer is not already known.
+- **Real-turn launch mode:** Removes the temporary directory that holds the throwaway private key on exit, including refusal paths, and refuses to overwrite an existing snapshot or report.
+- **Advisor context:** Fit estimates use each model's recommended context, matching Chat, unless the context picker sets an override.
+- **Small-model speed:** Widened the Qwen2.5 0.5B range toward about 220-350 tok/s, labeled it rough, and noted that a busy Mac can drop to about 130 tok/s.
+- **Advisor and Chat UI:** Inline fit reasons use 11 pt and wrap instead of truncating at 8 pt. Remaining title-case controls use sentence case. The Chat telemetry bar shows the latest reply's decode speed and time to first token in the same format as the reply footer, or an em dash when unknown.
+
 ## [2.5.0] - 2027-01-02 (Build 226)
 ### Fixed
 - **Isolated HiveDeckWorker real-model hang (root cause):** Moved the worker's stdin IPC read loop off com.apple.main-thread onto a dedicated background queue and ran dispatchMain() on the main thread, preventing MainActor deadlock during #huggingFaceLoadModelContainer's @MainActor progress handler. Added thread-safe emitLock framing, configurable first-token and overall worker watchdogs with clean SIGKILL + in-process fallback, and ../MacOS/HiveDeckWorker path resolution for bundled HiveDeckPeerCLI.

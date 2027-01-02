@@ -516,7 +516,7 @@ public struct FleetNodeCardView: View {
                                 }
                             }
                         } label: {
-                            Text("Reassign Roles")
+                            Text("Reassign roles")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(palette.amber)
                                 .lineLimit(1)
@@ -534,7 +534,7 @@ public struct FleetNodeCardView: View {
                                 onReassignRoles?(target.id)
                             }
                         } label: {
-                            Text("Reassign Roles")
+                            Text("Reassign roles")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(palette.amber)
                                 .lineLimit(1)
@@ -1206,7 +1206,7 @@ public struct LiveSelfHealFeedCard: View {
                     .font(.system(size: 9.5, weight: .semibold, design: palette.mono))
                     .foregroundStyle(palette.blue)
                     .buttonStyle(.plain)
-                Button("Test Heal", action: onSimulateSelfHeal)
+                Button("Test heal", action: onSimulateSelfHeal)
                     .font(.system(size: 9.5, weight: .semibold, design: palette.mono))
                     .foregroundStyle(palette.amber)
                     .buttonStyle(.plain)
