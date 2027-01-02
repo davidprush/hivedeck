@@ -146,6 +146,11 @@ public struct NodeTelemetrySnapshot: Codable, Equatable, Sendable {
     public var decodeHistory: [Double]
     public var prefillHistory: [Double]
     public var gpuHistory: [Double]
+    public var metalDeviceName: String?
+    public var recommendedMaxWorkingSetGB: Double?
+    public var availableMemoryGB: Double?
+    public var freeDiskGB: Double?
+    public var memoryPressure: String?
 
     public init(
         timestamp: Date = Date(),
@@ -166,7 +171,12 @@ public struct NodeTelemetrySnapshot: Codable, Equatable, Sendable {
         batteryPercent: Int? = nil,
         decodeHistory: [Double] = [],
         prefillHistory: [Double] = [],
-        gpuHistory: [Double] = []
+        gpuHistory: [Double] = [],
+        metalDeviceName: String? = nil,
+        recommendedMaxWorkingSetGB: Double? = nil,
+        availableMemoryGB: Double? = nil,
+        freeDiskGB: Double? = nil,
+        memoryPressure: String? = nil
     ) {
         self.timestamp = timestamp
         self.gpuUtilizationPercent = gpuUtilizationPercent
@@ -187,6 +197,11 @@ public struct NodeTelemetrySnapshot: Codable, Equatable, Sendable {
         self.decodeHistory = decodeHistory
         self.prefillHistory = prefillHistory
         self.gpuHistory = gpuHistory
+        self.metalDeviceName = metalDeviceName
+        self.recommendedMaxWorkingSetGB = recommendedMaxWorkingSetGB
+        self.availableMemoryGB = availableMemoryGB
+        self.freeDiskGB = freeDiskGB
+        self.memoryPressure = memoryPressure
     }
 
     public var memoryFraction: Double {
@@ -213,6 +228,9 @@ public struct SwarmNode: Codable, Equatable, Identifiable, Sendable {
     public var lastSeen: Date
     public var telemetry: NodeTelemetrySnapshot
     public var footnote: String
+    /// Capability flag controlling whether this Mac may load or run local MLX models.
+    /// Exclusion is always driven by this capability flag, never by hostnames.
+    public var localModelsEnabled: Bool
 
     public init(
         id: String = UUID().uuidString,
@@ -231,7 +249,8 @@ public struct SwarmNode: Codable, Equatable, Identifiable, Sendable {
         isLocal: Bool = false,
         lastSeen: Date = Date(),
         telemetry: NodeTelemetrySnapshot = NodeTelemetrySnapshot(),
-        footnote: String = ""
+        footnote: String = "",
+        localModelsEnabled: Bool = true
     ) {
         self.id = id
         self.displayName = displayName
@@ -250,6 +269,36 @@ public struct SwarmNode: Codable, Equatable, Identifiable, Sendable {
         self.lastSeen = lastSeen
         self.telemetry = telemetry
         self.footnote = footnote
+        self.localModelsEnabled = localModelsEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, displayName, chipName, memoryTotalGB, hostAddress, port
+        case linkType, linkRTTMs, linkGoodputGbps, computeRole, resilience
+        case lifecycleState, tlsFingerprint, isLocal, lastSeen, telemetry
+        case footnote, localModelsEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.displayName = try c.decode(String.self, forKey: .displayName)
+        self.chipName = try c.decode(String.self, forKey: .chipName)
+        self.memoryTotalGB = try c.decode(Double.self, forKey: .memoryTotalGB)
+        self.hostAddress = try c.decode(String.self, forKey: .hostAddress)
+        self.port = try c.decode(UInt16.self, forKey: .port)
+        self.linkType = try c.decode(LinkType.self, forKey: .linkType)
+        self.linkRTTMs = try c.decode(Double.self, forKey: .linkRTTMs)
+        self.linkGoodputGbps = try c.decode(Double.self, forKey: .linkGoodputGbps)
+        self.computeRole = try c.decode(ComputeRole.self, forKey: .computeRole)
+        self.resilience = try c.decode(ResilienceFlags.self, forKey: .resilience)
+        self.lifecycleState = try c.decode(NodeLifecycleState.self, forKey: .lifecycleState)
+        self.tlsFingerprint = try c.decode(String.self, forKey: .tlsFingerprint)
+        self.isLocal = try c.decode(Bool.self, forKey: .isLocal)
+        self.lastSeen = try c.decode(Date.self, forKey: .lastSeen)
+        self.telemetry = try c.decode(NodeTelemetrySnapshot.self, forKey: .telemetry)
+        self.footnote = try c.decode(String.self, forKey: .footnote)
+        self.localModelsEnabled = try c.decodeIfPresent(Bool.self, forKey: .localModelsEnabled) ?? true
     }
 
     public var monogram: String {

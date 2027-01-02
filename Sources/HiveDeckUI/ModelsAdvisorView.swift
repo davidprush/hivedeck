@@ -1,6 +1,7 @@
 import SwiftUI
 import HiveDeckCore
 import HiveDeckMLX
+import HiveDeckModelFit
 
 /// Live System & Swarm MLX Models Advisor (HiveDeck 2.1.0).
 /// Single source of truth from MemoryGuardrail (no hardcoded budget drift),
@@ -92,6 +93,10 @@ public struct ModelsAdvisorView: View {
                 .background(p.red.opacity(0.12), in: RoundedRectangle(cornerRadius: p.radius(10)))
                 .overlay(RoundedRectangle(cornerRadius: p.radius(10)).stroke(p.red.opacity(0.55), lineWidth: 1))
             }
+
+            // Model-by-Mac Fit Advisor Table (Feature 1)
+            ModelFitMatrixView(vm: vm, compact: false)
+                .frame(minHeight: 320)
 
             // Verified MLX Prompt Runner & Parity Gate (Unclipped with >= 28 px bottom clearance)
             VStack(alignment: .leading, spacing: 10) {
@@ -465,5 +470,273 @@ public struct ModelsAdvisorView: View {
             )
         }
         .buttonStyle(.plain)
+    }
+}
+
+
+/// Model-by-Mac fit and expected speed matrix (Feature 1).
+/// Shows every catalog model across the local Mac and each paired Mac before loading,
+/// excluding Macs whose local-models capability flag is off (never hostname-based).
+/// Scrolls internally (horizontal + vertical) so it stays readable at 780x560 with zero outer window scroll.
+public struct ModelFitMatrixView: View {
+    @Bindable var vm: SwarmViewModel
+    public var compact: Bool
+
+    private let contextOptions: [Int] = [4096, 8192, 16384, 32768]
+
+    public init(vm: SwarmViewModel, compact: Bool = false) {
+        self.vm = vm
+        self.compact = compact
+    }
+
+    public var body: some View {
+        let p = vm.palette
+        let nodes = vm.plan.visibleNodes
+        let localNode = nodes.first(where: { $0.isLocal })
+        let modelColWidth: CGFloat = compact ? 164 : 204
+        let macColWidth: CGFloat = compact ? 132 : 156
+
+        VStack(alignment: .leading, spacing: compact ? 5 : 7) {
+            // Controls strip: context picker, local-models capability mini switch, provenance note
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    contextPickerStrip(p: p)
+                    Spacer(minLength: 6)
+                    if let local = localNode {
+                        localModelsCapabilityToggle(local: local, p: p)
+                    }
+                    provenancePill(p: p)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        contextPickerStrip(p: p)
+                        Spacer(minLength: 4)
+                        provenancePill(p: p)
+                    }
+                    if let local = localNode {
+                        localModelsCapabilityToggle(local: local, p: p)
+                    }
+                }
+            }
+
+            // Bounded internal 2D scroll matrix
+            ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Header row
+                    HStack(spacing: 0) {
+                        Text("Model")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(p.textSecondary)
+                            .frame(width: modelColWidth, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+
+                        ForEach(nodes) { node in
+                            macColumnHeader(node: node, p: p)
+                                .frame(width: macColWidth, alignment: .leading)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 5)
+                        }
+                    }
+                    .background(p.surface.opacity(0.85))
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(p.border).frame(height: p.hairline)
+                    }
+
+                    // Model rows
+                    ForEach(MLXModelDescriptor.curatedCatalog) { model in
+                        let isSelected = vm.plan.modelID == model.modelID
+                        HStack(spacing: 0) {
+                            modelRowHeader(model: model, selected: isSelected, p: p)
+                                .frame(width: modelColWidth, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, compact ? 5 : 6)
+
+                            ForEach(nodes) { node in
+                                let fit = vm.modelFitResult(for: model, node: node)
+                                fitCell(fit: fit, p: p)
+                                    .frame(width: macColWidth, alignment: .leading)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, compact ? 4 : 5)
+                            }
+                        }
+                        .background(isSelected ? p.blue.opacity(0.08) : Color.clear)
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(p.border.opacity(0.55)).frame(height: p.hairline)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            vm.selectModel(model)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(p.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: p.radius(8)))
+            .overlay(RoundedRectangle(cornerRadius: p.radius(8)).stroke(p.border, lineWidth: p.hairline))
+        }
+    }
+
+    private func contextPickerStrip(p: HiveDeckPalette) -> some View {
+        HStack(spacing: 4) {
+            Text("Context")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(p.textSecondary)
+            ForEach(contextOptions, id: \.self) { ctx in
+                let active = vm.advisorContextTokens == ctx
+                Button("\(ctx / 1024)K") {
+                    vm.advisorContextTokens = ctx
+                }
+                .font(.system(size: 9.5, weight: active ? .bold : .medium, design: p.mono))
+                .foregroundStyle(active ? .white : p.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(active ? p.blue : p.surface, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(active ? p.blue : p.border, lineWidth: p.hairline))
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func localModelsCapabilityToggle(local: SwarmNode, p: HiveDeckPalette) -> some View {
+        HStack(spacing: 5) {
+            Text(compact ? "Local models" : "Local models on this Mac")
+                .font(.system(size: compact ? 9.5 : 10, weight: .medium))
+                .foregroundStyle(p.textSecondary)
+                .lineLimit(1)
+            Toggle("", isOn: Binding(
+                get: { local.localModelsEnabled },
+                set: { vm.setLocalModelsEnabled($0, for: local.id) }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .accessibilityLabel("Allow local models on \(local.displayName)")
+        }
+    }
+
+    private func provenancePill(p: HiveDeckPalette) -> some View {
+        let hasCal = vm.speedCalibrationStore.totalSampleCount >= SpeedCalibrationStore.minSamplesForBlend
+        let label = hasCal ? "Based on recent replies" : "Estimated"
+        return Text(label)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(hasCal ? p.green : p.textMuted)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background((hasCal ? p.green : p.textMuted).opacity(0.12), in: Capsule())
+            .overlay(Capsule().stroke((hasCal ? p.green : p.border).opacity(0.45), lineWidth: p.hairline))
+    }
+
+    private func macColumnHeader(node: SwarmNode, p: HiveDeckPalette) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(node.displayName)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(node.localModelsEnabled ? p.textPrimary : p.textMuted)
+                    .lineLimit(1)
+                if node.isLocal {
+                    Text("This Mac")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(p.blue)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(p.blue.opacity(0.14), in: Capsule())
+                }
+                if !node.localModelsEnabled {
+                    Text("Disabled")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(p.textMuted)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(p.border.opacity(0.35), in: Capsule())
+                }
+            }
+            Text("\(node.chipName) · \(Int(node.memoryTotalGB)) GB")
+                .font(.system(size: 9, design: p.mono))
+                .foregroundStyle(p.textMuted)
+                .lineLimit(1)
+        }
+    }
+
+    private func modelRowHeader(model: MLXModelDescriptor, selected: Bool, p: HiveDeckPalette) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(model.displayName)
+                    .font(.system(size: compact ? 11 : 12, weight: .bold))
+                    .foregroundStyle(selected ? p.blue : p.textPrimary)
+                    .lineLimit(1)
+                if model.isMoE {
+                    Text("MoE")
+                        .font(.system(size: 8.5, weight: .semibold, design: p.mono))
+                        .foregroundStyle(p.purple)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(p.purple.opacity(0.14), in: Capsule())
+                }
+            }
+            HStack(spacing: 5) {
+                Text(String(format: "%.1f GB wt", model.estimatedMemoryGB))
+                    .font(.system(size: 9, design: p.mono))
+                    .foregroundStyle(p.textSecondary)
+                Text("·")
+                    .foregroundStyle(p.textMuted)
+                Text(model.upstreamLicense)
+                    .font(.system(size: 9))
+                    .foregroundStyle(model.isCustomLicense ? p.amber : p.textMuted)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func fitCell(fit: ModelFitResult, p: HiveDeckPalette) -> some View {
+        let tint: Color = {
+            switch fit.category {
+            case .fits: return p.green
+            case .tight: return p.amber
+            case .doesNotFit: return p.red
+            case .unknown, .excludedByPolicy: return p.textMuted
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Text(fit.category.displayLabel)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(tint.opacity(0.14), in: Capsule())
+                    .overlay(Capsule().stroke(tint.opacity(0.45), lineWidth: p.hairline))
+
+                if fit.category != .excludedByPolicy && fit.category != .unknown {
+                    Text(String(format: "%.1f/%.1f GB", fit.estimatedPeakMemoryGB, fit.usableBudgetGB))
+                        .font(.system(size: 8.5, design: p.mono))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            if let speed = fit.speedEstimate, fit.category != .excludedByPolicy && fit.category != .unknown {
+                Text("\(speed.formattedRange) · \(speed.sourceLabel)")
+                    .font(.system(size: 8.5, design: p.mono))
+                    .foregroundStyle(fit.category == .doesNotFit ? p.textMuted : p.textPrimary)
+                    .lineLimit(1)
+            } else {
+                Text(fit.reason)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(p.textMuted)
+                    .lineLimit(2)
+            }
+
+            if let firstSuggestion = fit.suggestions.first, fit.category == .tight || fit.category == .doesNotFit {
+                Text(firstSuggestion.displayText)
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(p.amber)
+                    .lineLimit(1)
+            }
+        }
+        .help(fit.reason)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(fit.nodeDisplayName): \(fit.category.displayLabel), \(fit.reason)")
     }
 }

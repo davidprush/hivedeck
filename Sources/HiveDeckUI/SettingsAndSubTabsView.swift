@@ -1237,13 +1237,32 @@ public struct SettingsTabView: View {
                         .foregroundStyle(p.textSecondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                    Text("Verified Hugging Face IDs & licenses · Scope: \(scopeText)")
-                        .font(.system(size: layout.compact ? 9 : 10, design: p.mono))
-                        .foregroundStyle(p.textMuted)
-                        .lineLimit(1)
+                    if !layout.twoColumn {
+                        Text("Verified Hugging Face IDs & licenses · Scope: \(scopeText)")
+                            .font(.system(size: layout.compact ? 9 : 10, design: p.mono))
+                            .foregroundStyle(p.textMuted)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 4)
-                FleetCapsuleBadge(text: "SCROLLS INSIDE SECTION", tint: p.blue, palette: p, compact: true)
+                HStack(spacing: 4) {
+                    Button("Fit table") { vm.showModelFitMatrix = true }
+                        .font(.system(size: 9.5, weight: vm.showModelFitMatrix ? .bold : .medium))
+                        .foregroundStyle(vm.showModelFitMatrix ? .white : p.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(vm.showModelFitMatrix ? p.blue : p.surface, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(vm.showModelFitMatrix ? p.blue : p.border, lineWidth: p.hairline))
+                        .buttonStyle(.plain)
+                    Button("Cards") { vm.showModelFitMatrix = false }
+                        .font(.system(size: 9.5, weight: !vm.showModelFitMatrix ? .bold : .medium))
+                        .foregroundStyle(!vm.showModelFitMatrix ? .white : p.textSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(!vm.showModelFitMatrix ? p.blue : p.surface, in: RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(!vm.showModelFitMatrix ? p.blue : p.border, lineWidth: p.hairline))
+                        .buttonStyle(.plain)
+                }
             }
 
             // Conditional Hard Memory Guardrail Banner tucked inside catalog header only when active
@@ -1294,18 +1313,23 @@ public struct SettingsTabView: View {
                 .overlay(RoundedRectangle(cornerRadius: p.radius(8)).stroke(p.red.opacity(0.55), lineWidth: 1))
             }
 
-            // Internal ScrollView for the 10-model catalog
-            ScrollView(.vertical, showsIndicators: true) {
-                LazyVGrid(columns: columns, spacing: layout.gap) {
-                    ForEach(MLXModelDescriptor.curatedCatalog) { model in
-                        let assess = vm.assessment(for: model)
-                        let selected = vm.plan.modelID == model.modelID
-                        unifiedModelCard(model: model, assess: assess, selected: selected, p: p, layout: layout)
+            if vm.showModelFitMatrix {
+                ModelFitMatrixView(vm: vm, compact: layout.compact)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                // Internal ScrollView for the 10-model catalog cards
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(columns: columns, spacing: layout.gap) {
+                        ForEach(MLXModelDescriptor.curatedCatalog) { model in
+                            let assess = vm.assessment(for: model)
+                            let selected = vm.plan.modelID == model.modelID
+                            unifiedModelCard(model: model, assess: assess, selected: selected, p: p, layout: layout)
+                        }
                     }
+                    .padding(.trailing, 2)
                 }
-                .padding(.trailing, 2)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(layout.cardPadding)
         .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))

@@ -3,7 +3,14 @@ import AppKit
 import HiveDeckCore
 import HiveDeckMLX
 
-public struct ChatTurnMetrics: Equatable, Sendable {
+public enum ChatTurnStatus: String, Codable, Equatable, Sendable {
+    case completed
+    case cancelled
+    case stub
+}
+
+public struct ChatTurnMetrics: Codable, Equatable, Sendable {
+    public let schemaVersion: Int?
     public let decodeTokPerSec: Double
     public let prefillTokPerSec: Double
     public let tokensGenerated: Int
@@ -12,6 +19,15 @@ public struct ChatTurnMetrics: Equatable, Sendable {
     public let ttftMs: Double
     public let wiredVRAMPercent: Double
     public let kvCacheMB: Double
+    // Optional Feature 1 fields so old saved replies still decode cleanly.
+    public let queueMs: Double?
+    public let loadMs: Double?
+    public let promptTokens: Int?
+    public let contextUsedTokens: Int?
+    public let contextLimitTokens: Int?
+    public let truncatedTokens: Int?
+    public let status: ChatTurnStatus?
+    public let isStubWorker: Bool?
 
     public init(
         decodeTokPerSec: Double,
@@ -21,8 +37,18 @@ public struct ChatTurnMetrics: Equatable, Sendable {
         deviceName: String,
         ttftMs: Double = 0,
         wiredVRAMPercent: Double = 0,
-        kvCacheMB: Double = 0
+        kvCacheMB: Double = 0,
+        schemaVersion: Int? = 1,
+        queueMs: Double? = nil,
+        loadMs: Double? = nil,
+        promptTokens: Int? = nil,
+        contextUsedTokens: Int? = nil,
+        contextLimitTokens: Int? = nil,
+        truncatedTokens: Int? = nil,
+        status: ChatTurnStatus? = nil,
+        isStubWorker: Bool? = nil
     ) {
+        self.schemaVersion = schemaVersion
         self.decodeTokPerSec = decodeTokPerSec
         self.prefillTokPerSec = prefillTokPerSec
         self.tokensGenerated = tokensGenerated
@@ -31,6 +57,131 @@ public struct ChatTurnMetrics: Equatable, Sendable {
         self.ttftMs = ttftMs
         self.wiredVRAMPercent = wiredVRAMPercent
         self.kvCacheMB = kvCacheMB
+        self.queueMs = queueMs
+        self.loadMs = loadMs
+        self.promptTokens = promptTokens
+        self.contextUsedTokens = contextUsedTokens
+        self.contextLimitTokens = contextLimitTokens
+        self.truncatedTokens = truncatedTokens
+        self.status = status
+        self.isStubWorker = isStubWorker
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case decodeTokPerSec
+        case decodeTokensPerSecond
+        case prefillTokPerSec
+        case prefillTokensPerSecond
+        case tokensGenerated
+        case generatedTokens
+        case prefixCacheHitRate
+        case deviceName
+        case ttftMs
+        case timeToFirstTokenMs
+        case wiredVRAMPercent
+        case kvCacheMB
+        case queueMs
+        case loadMs
+        case promptTokens
+        case contextUsedTokens
+        case contextLimitTokens
+        case truncatedTokens
+        case status
+        case isStubWorker
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
+        self.decodeTokPerSec = try c.decodeIfPresent(Double.self, forKey: .decodeTokPerSec)
+            ?? (try c.decodeIfPresent(Double.self, forKey: .decodeTokensPerSecond)) ?? 0
+        self.prefillTokPerSec = try c.decodeIfPresent(Double.self, forKey: .prefillTokPerSec)
+            ?? (try c.decodeIfPresent(Double.self, forKey: .prefillTokensPerSecond)) ?? 0
+        self.tokensGenerated = try c.decodeIfPresent(Int.self, forKey: .tokensGenerated)
+            ?? (try c.decodeIfPresent(Int.self, forKey: .generatedTokens)) ?? 0
+        self.prefixCacheHitRate = try c.decodeIfPresent(Double.self, forKey: .prefixCacheHitRate) ?? 0
+        self.deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? "Apple Silicon GPU"
+        self.ttftMs = try c.decodeIfPresent(Double.self, forKey: .ttftMs)
+            ?? (try c.decodeIfPresent(Double.self, forKey: .timeToFirstTokenMs)) ?? 0
+        self.wiredVRAMPercent = try c.decodeIfPresent(Double.self, forKey: .wiredVRAMPercent) ?? 0
+        self.kvCacheMB = try c.decodeIfPresent(Double.self, forKey: .kvCacheMB) ?? 0
+        self.queueMs = try c.decodeIfPresent(Double.self, forKey: .queueMs)
+        self.loadMs = try c.decodeIfPresent(Double.self, forKey: .loadMs)
+        self.promptTokens = try c.decodeIfPresent(Int.self, forKey: .promptTokens)
+        self.contextUsedTokens = try c.decodeIfPresent(Int.self, forKey: .contextUsedTokens)
+        self.contextLimitTokens = try c.decodeIfPresent(Int.self, forKey: .contextLimitTokens)
+        self.truncatedTokens = try c.decodeIfPresent(Int.self, forKey: .truncatedTokens)
+        self.status = try c.decodeIfPresent(ChatTurnStatus.self, forKey: .status)
+        self.isStubWorker = try c.decodeIfPresent(Bool.self, forKey: .isStubWorker)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(schemaVersion, forKey: .schemaVersion)
+        try c.encode(decodeTokPerSec, forKey: .decodeTokPerSec)
+        try c.encode(prefillTokPerSec, forKey: .prefillTokPerSec)
+        try c.encode(tokensGenerated, forKey: .tokensGenerated)
+        try c.encode(prefixCacheHitRate, forKey: .prefixCacheHitRate)
+        try c.encode(deviceName, forKey: .deviceName)
+        try c.encode(ttftMs, forKey: .ttftMs)
+        try c.encode(wiredVRAMPercent, forKey: .wiredVRAMPercent)
+        try c.encode(kvCacheMB, forKey: .kvCacheMB)
+        try c.encodeIfPresent(queueMs, forKey: .queueMs)
+        try c.encodeIfPresent(loadMs, forKey: .loadMs)
+        try c.encodeIfPresent(promptTokens, forKey: .promptTokens)
+        try c.encodeIfPresent(contextUsedTokens, forKey: .contextUsedTokens)
+        try c.encodeIfPresent(contextLimitTokens, forKey: .contextLimitTokens)
+        try c.encodeIfPresent(truncatedTokens, forKey: .truncatedTokens)
+        try c.encodeIfPresent(status, forKey: .status)
+        try c.encodeIfPresent(isStubWorker, forKey: .isStubWorker)
+    }
+
+    /// Tokens per second; returns "—" if fewer than two tokens were generated.
+    public var formattedTokPerSec: String {
+        guard tokensGenerated >= 2, decodeTokPerSec > 0 else { return "—" }
+        return String(format: "%.1f tok/s", decodeTokPerSec)
+    }
+
+    /// Time to first token formatted cleanly.
+    public var formattedTTFT: String {
+        guard ttftMs > 0 else { return "—" }
+        if ttftMs >= 1000 {
+            return String(format: "%.2f s TTFT", ttftMs / 1000.0)
+        }
+        return String(format: "%.0f ms TTFT", ttftMs)
+    }
+
+    /// Context fraction used (0...1+) when both used and limit are available.
+    public var contextUsageFraction: Double? {
+        guard let used = contextUsedTokens, let limit = contextLimitTokens, limit > 0 else { return nil }
+        return Double(max(0, used)) / Double(limit)
+    }
+
+    /// Context used / limit label, or "—" for older replies without context data.
+    public var formattedContextUsage: String {
+        guard let used = contextUsedTokens, let limit = contextLimitTokens, limit > 0 else { return "—" }
+        let pct = Int(((Double(used) / Double(limit)) * 100.0).rounded())
+        return "\(Self.formatInt(used)) / \(Self.formatInt(limit)) ctx (\(pct)%)"
+    }
+
+    public var voiceOverSummary: String {
+        var parts = [
+            "Speed: \(formattedTokPerSec)",
+            "Time to first token: \(formattedTTFT)",
+            "Context: \(formattedContextUsage)"
+        ]
+        if status == .cancelled { parts.append("Cancelled reply") }
+        if isStubWorker == true || status == .stub { parts.append("Stub worker") }
+        if let dropped = truncatedTokens, dropped > 0 { parts.append("\(dropped) earlier tokens dropped") }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func formatInt(_ value: Int) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "en_US")
+        return f.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 }
 
@@ -290,16 +441,33 @@ public struct HiveDeckChatView: View {
                                         .foregroundStyle(msg.role == .user ? p.blue : p.green)
                                     Spacer()
                                     if let m = msg.metrics {
-                                        Text(String(format: "%.1f tok/s · TTFT %.0f ms · %d tok · KV %.0f%%", m.decodeTokPerSec, m.ttftMs, m.tokensGenerated, m.prefixCacheHitRate * 100))
-                                            .font(.system(size: 9, design: p.mono))
-                                            .foregroundStyle(p.textMuted)
-                                            .lineLimit(1)
+                                        if m.status == .cancelled {
+                                            Text("Cancelled")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(p.amber)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1.5)
+                                                .background(p.amber.opacity(0.14), in: Capsule())
+                                        }
+                                        if m.isStubWorker == true || m.status == .stub {
+                                            Text("Stub")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(p.textMuted)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 1.5)
+                                                .background(p.surface, in: Capsule())
+                                                .overlay(Capsule().stroke(p.border, lineWidth: p.hairline))
+                                        }
                                     }
                                 }
                                 Text(msg.content)
                                     .font(.system(size: 12))
                                     .foregroundStyle(p.textPrimary)
                                     .textSelection(.enabled)
+
+                                if let m = msg.metrics {
+                                    ChatReplyMetricsFooter(metrics: m, palette: p, narrow: narrow)
+                                }
 
                                 // Clickable source citation chips for Web Research Mode
                                 if !msg.citations.isEmpty {
@@ -431,5 +599,146 @@ public struct HiveDeckChatView: View {
         .padding(.vertical, 3)
         .background(p.surface, in: RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(p.border, lineWidth: p.hairline))
+    }
+}
+
+
+/// Per-reply metrics bar under every completed or cancelled assistant reply.
+/// Shows tokens/s, time to first token, and context used / context limit with an inline bar,
+/// wrapping cleanly at narrow window widths without clipping, plus a detail popover.
+struct ChatReplyMetricsFooter: View {
+    let metrics: ChatTurnMetrics
+    let palette: HiveDeckPalette
+    let narrow: Bool
+    @State private var showDetail = false
+
+    private var contextColor: Color {
+        guard let frac = metrics.contextUsageFraction else { return palette.textMuted }
+        if frac >= 0.90 { return palette.red }
+        if frac >= 0.75 { return palette.amber }
+        return palette.textMuted
+    }
+
+    var body: some View {
+        let p = palette
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    tokPerSecItem(p: p)
+                    separator(p: p)
+                    ttftItem(p: p)
+                    separator(p: p)
+                    contextItem(p: p)
+                    Spacer(minLength: 4)
+                    detailButton(p: p)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        tokPerSecItem(p: p)
+                        separator(p: p)
+                        ttftItem(p: p)
+                        Spacer(minLength: 4)
+                        detailButton(p: p)
+                    }
+                    contextItem(p: p)
+                }
+            }
+
+            if let dropped = metrics.truncatedTokens, dropped > 0 {
+                Text("Earlier conversation trimmed: \(dropped) tokens dropped")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(p.amber)
+            }
+        }
+        .padding(.top, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(metrics.voiceOverSummary)
+    }
+
+    private func tokPerSecItem(p: HiveDeckPalette) -> some View {
+        Text(metrics.formattedTokPerSec)
+            .font(.system(size: 10, weight: .medium, design: p.mono))
+            .foregroundStyle(p.textMuted)
+            .fixedSize()
+    }
+
+    private func ttftItem(p: HiveDeckPalette) -> some View {
+        Text(metrics.formattedTTFT)
+            .font(.system(size: 10, design: p.mono))
+            .foregroundStyle(p.textMuted)
+            .fixedSize()
+    }
+
+    private func contextItem(p: HiveDeckPalette) -> some View {
+        HStack(spacing: 5) {
+            Text(metrics.formattedContextUsage)
+                .font(.system(size: 10, design: p.mono))
+                .foregroundStyle(contextColor)
+                .fixedSize()
+            if let frac = metrics.contextUsageFraction {
+                ZStack(alignment: .leading) {
+                    Capsule().fill(p.border.opacity(0.6))
+                    Capsule()
+                        .fill(frac >= 0.90 ? p.red : (frac >= 0.75 ? p.amber : p.blue.opacity(0.75)))
+                        .frame(width: max(3, 44 * min(1.0, frac)))
+                }
+                .frame(width: 44, height: 4)
+            }
+        }
+    }
+
+    private func separator(p: HiveDeckPalette) -> some View {
+        Text("·")
+            .font(.system(size: 10))
+            .foregroundStyle(p.textMuted.opacity(0.6))
+    }
+
+    private func detailButton(p: HiveDeckPalette) -> some View {
+        Button {
+            showDetail.toggle()
+        } label: {
+            Image(systemName: "info.circle")
+                .font(.system(size: 10))
+                .foregroundStyle(p.textMuted)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reply metrics details")
+        .popover(isPresented: $showDetail, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Reply metrics")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                detailRow("Decode speed", metrics.formattedTokPerSec, p: p)
+                detailRow("Time to first token", metrics.formattedTTFT, p: p)
+                if let q = metrics.queueMs {
+                    detailRow("Queue time", String(format: "%.0f ms", q), p: p)
+                }
+                if let l = metrics.loadMs {
+                    detailRow("Model load time", String(format: "%.0f ms", l), p: p)
+                }
+                detailRow("Prefill speed", metrics.prefillTokPerSec > 0 ? String(format: "%.0f tok/s", metrics.prefillTokPerSec) : "—", p: p)
+                detailRow("Generated tokens", "\(metrics.tokensGenerated)", p: p)
+                if let pt = metrics.promptTokens {
+                    detailRow("Prompt tokens", "\(pt)", p: p)
+                }
+                detailRow("Context used", metrics.formattedContextUsage, p: p)
+                detailRow("Prefix cache hit", String(format: "%.0f%%", metrics.prefixCacheHitRate * 100), p: p)
+                detailRow("Device", metrics.deviceName, p: p)
+            }
+            .padding(10)
+            .frame(minWidth: 230)
+        }
+    }
+
+    private func detailRow(_ label: String, _ value: String, p: HiveDeckPalette) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(p.textSecondary)
+            Spacer(minLength: 12)
+            Text(value)
+                .font(.system(size: 10.5, design: p.mono))
+                .foregroundStyle(p.textPrimary)
+        }
     }
 }

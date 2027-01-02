@@ -2,6 +2,14 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.5.0] - 2027-01-02 (Build 225)
+### Added
+- Pure, UI-independent `HiveDeckModelFit` Swift module computing unified-memory model fit (`Fits`, `Tight`, `Does not fit`, `Unknown`, `Disabled`) and expected decode speed ranges (`Estimated` or `Based on recent replies`) with deterministic fixture tests.
+- Model-by-Mac fit advisor matrix inside `ModelsAdvisorView` and unified Settings, showing every catalog model across the local Mac and each paired Mac before loading with interactive context-length recalculation (4K–32K) and internal scrolling down to 780×560.
+- Capability-flag exclusion (`localModelsEnabled`) per Mac so hosts with local models disabled are excluded by policy without hardcoded hostnames.
+- Pre-load fit recheck via `LoadGatePolicy` ensuring the existing runtime memory guard stays authoritative while the fit advisor can only make loading more conservative.
+- Backward-compatible `ChatTurnMetrics` optional fields (tokens/s, monotonic time to first token, context used / context limit, status, queue/load times) saved and displayed under every HiveDeck Chat reply in Scintora muted style with inline context indicator and detail popover.
+
 ## [2.4.0] - 2027-01-01 (Build 224)
 ### Documentation
 - Refreshed the README and GROK_CONTEXT for 2.4.0 and replaced the README screenshots with six curated 2.4.0 Light/Dark Retina captures.

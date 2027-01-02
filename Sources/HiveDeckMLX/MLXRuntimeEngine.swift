@@ -7,6 +7,7 @@ import MLXHuggingFace
 import HuggingFace
 import Tokenizers
 import HiveDeckCore
+import HiveDeckModelFit
 import HiveDeckTelemetry
 
 public enum MLXRuntimeError: Error, LocalizedError, Equatable, Sendable {
@@ -160,8 +161,58 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
             contextTokens: request.maxContextTokens,
             kvBits: request.kvBits ?? 4
         )
-        guard assessment.allowed else {
-            throw MLXRuntimeError.memoryBlocked(assessment)
+        // Recheck fit immediately before loading. The existing runtime guard stays authoritative,
+        // and the model-fit advisor may only make loading more conservative.
+        let fitDescriptor = MLXModelDescriptor.descriptor(for: request.modelID)
+        let localNode = plan.visibleNodes.first(where: { $0.isLocal })
+        let localModelsEnabled = localNode?.localModelsEnabled ?? true
+        let fitHW = ModelFitHardwareSnapshot(
+            nodeID: localNode?.id ?? "local",
+            displayName: localNode?.displayName ?? "This Mac",
+            chipName: localNode?.chipName ?? "Apple Silicon",
+            metalDeviceName: MTLCreateSystemDefaultDevice()?.name ?? (localNode?.chipName ?? "Apple Silicon GPU"),
+            physicalRAMBytes: hw.physicalRAMBytes,
+            metalRecommendedWorkingSetBytes: hw.recommendedMaxWorkingSetBytes,
+            availableMemoryBytes: hw.availableMemoryBytes == hw.recommendedMaxWorkingSetBytes ? hw.physicalRAMBytes : hw.availableMemoryBytes,
+            swapUsedBytes: hw.swapUsedBytes,
+            memoryPressure: FitMemoryPressure.from(raw: hw.memoryPressure.rawValue),
+            thermalState: localNode?.telemetry.thermal ?? ThermalLevel(processThermalState: ProcessInfo.processInfo.thermalState),
+            localModelsEnabled: localModelsEnabled,
+            isOnline: true,
+            timestamp: Date()
+        )
+        let fitResult = ModelFitCalculator.assess(
+            model: fitDescriptor.toFitCatalogSpec(),
+            hardware: fitHW,
+            contextTokens: request.maxContextTokens,
+            kvBits: request.kvBits ?? 4
+        )
+        let gateDecision = LoadGatePolicy.evaluate(
+            runtimeGuardAllowed: assessment.allowed,
+            runtimeGuardReason: assessment.reason,
+            fitResult: fitResult
+        )
+        guard gateDecision.allowed else {
+            if !assessment.allowed {
+                throw MLXRuntimeError.memoryBlocked(assessment)
+            }
+            let conservativeBlock = MemoryPreflightAssessment(
+                modelID: assessment.modelID,
+                allowed: false,
+                status: .blockedExceedsMemory,
+                badgeText: fitResult.category.displayLabel,
+                secondaryBadge: assessment.secondaryBadge,
+                safeGPUBudgetGB: fitResult.usableBudgetGB,
+                estimatedWeightsGB: fitResult.weightsGB,
+                estimatedKVCacheGB: fitResult.kvCacheGB,
+                totalRequiredGB: fitResult.estimatedPeakMemoryGB,
+                headroomGB: fitResult.headroomGB,
+                kvBitsSelected: fitResult.kvBits,
+                reason: gateDecision.reason,
+                recommendedModelID: assessment.recommendedModelID,
+                recommendedModelName: assessment.recommendedModelName
+            )
+            throw MLXRuntimeError.memoryBlocked(conservativeBlock)
         }
 
         let eligibleNodes = plan.activeNodes.map(\.id)

@@ -1,4 +1,5 @@
 import Foundation
+import HiveDeckModelFit
 
 public enum ModelAdvisorTier: String, Codable, CaseIterable, Equatable, Sendable {
     case compact16GB = "16 GB+ Macs"
@@ -37,6 +38,14 @@ public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
     public let isMoE: Bool
     public let kvBytesPerTokenFP16: Double
     public let defaultDrafterID: String?
+    public let weightsBytes: UInt64?
+    public let downloadBytes: UInt64?
+    public let layerCount: Int?
+    public let kvHeads: Int?
+    public let headDimension: Int?
+    public let totalParametersBillions: Double?
+    public let activeParametersBillions: Double?
+    public let supportedMLXArchitecture: Bool
 
     public init(
         modelID: String,
@@ -56,7 +65,15 @@ public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
         isRecommended24GB: Bool = false,
         isMoE: Bool = false,
         kvBytesPerTokenFP16: Double = 65536,
-        defaultDrafterID: String? = nil
+        defaultDrafterID: String? = nil,
+        weightsBytes: UInt64? = nil,
+        downloadBytes: UInt64? = nil,
+        layerCount: Int? = nil,
+        kvHeads: Int? = nil,
+        headDimension: Int? = nil,
+        totalParametersBillions: Double? = nil,
+        activeParametersBillions: Double? = nil,
+        supportedMLXArchitecture: Bool = true
     ) {
         self.modelID = modelID
         self.displayName = displayName
@@ -76,6 +93,68 @@ public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
         self.isMoE = isMoE
         self.kvBytesPerTokenFP16 = kvBytesPerTokenFP16
         self.defaultDrafterID = defaultDrafterID
+        self.weightsBytes = weightsBytes
+        self.downloadBytes = downloadBytes
+        self.layerCount = layerCount
+        self.kvHeads = kvHeads
+        self.headDimension = headDimension
+        self.totalParametersBillions = totalParametersBillions
+        self.activeParametersBillions = activeParametersBillions
+        self.supportedMLXArchitecture = supportedMLXArchitecture
+    }
+
+    /// Converts this catalog entry to a pure, UI-independent ModelFitCatalogSpec.
+    public func toFitCatalogSpec() -> ModelFitCatalogSpec {
+        let range = Self.parseTokPerSecRange(estimatedTokPerSecSingle)
+        let inferredParams = Self.inferParameterCounts(from: displayName, isMoE: isMoE)
+        return ModelFitCatalogSpec(
+            modelID: modelID,
+            displayName: displayName,
+            quantization: quantization,
+            estimatedMemoryGB: estimatedMemoryGB,
+            weightsBytes: weightsBytes,
+            downloadBytes: downloadBytes,
+            layerCount: layerCount,
+            kvHeads: kvHeads,
+            headDimension: headDimension,
+            totalParametersBillions: totalParametersBillions ?? inferredParams.total,
+            activeParametersBillions: activeParametersBillions ?? inferredParams.active,
+            supportedMLXArchitecture: supportedMLXArchitecture,
+            isMoE: isMoE,
+            kvBytesPerTokenFP16: kvBytesPerTokenFP16,
+            recommendedContextTokens: recommendedContextTokens,
+            maxContextTokens: maxContextTokens,
+            fallbackMinTokPerSec: range?.0,
+            fallbackMaxTokPerSec: range?.1
+        )
+    }
+
+    private static func parseTokPerSecRange(_ raw: String) -> (Double, Double)? {
+        let cleaned = raw.replacingOccurrences(of: "–", with: "-").replacingOccurrences(of: "—", with: "-")
+        let parts = cleaned.components(separatedBy: CharacterSet(charactersIn: "0123456789.").inverted).filter { !$0.isEmpty }
+        let nums = parts.compactMap(Double.init)
+        guard let first = nums.first else { return nil }
+        if nums.count >= 2 { return (min(first, nums[1]), max(first, nums[1])) }
+        return (first * 0.85, first * 1.15)
+    }
+
+    private static func inferParameterCounts(from name: String, isMoE: Bool) -> (total: Double?, active: Double?) {
+        let upper = name.uppercased()
+        // Match e.g. "26B-A4B", "30B-A3B", "35B-A3B", "27B", "70B", "4B"
+        var total: Double? = nil
+        var active: Double? = nil
+        let tokens = upper.components(separatedBy: CharacterSet.alphanumerics.inverted)
+        for tok in tokens {
+            if tok.hasPrefix("A"), tok.hasSuffix("B"), let v = Double(tok.dropFirst().dropLast()) {
+                active = v
+            } else if tok.hasSuffix("B"), let v = Double(tok.dropLast()) {
+                total = v
+            }
+        }
+        if isMoE && active == nil, let t = total {
+            active = max(3.0, t * 0.15)
+        }
+        return (total, active ?? total)
     }
 
     /// Estimated KV-cache footprint in GB for a given context length and KV quantization (nil = FP16, 8 = 8-bit, 4 = 4-bit).
@@ -424,6 +503,10 @@ public struct InferenceResult: Codable, Equatable, Sendable {
     public let deviceName: String
     public let routedNodeID: String?
     public let usedRealMLX: Bool
+    public let queueMs: Double?
+    public let loadMs: Double?
+    public let contextLimitTokens: Int?
+    public let truncatedTokens: Int?
 
     public var prefixCacheHit: Bool { cachedPrefixTokens > 0 }
     public var reusedPrefixTokens: Int { cachedPrefixTokens }
@@ -461,7 +544,11 @@ public struct InferenceResult: Codable, Equatable, Sendable {
         trimmedCacheTokens: Int = 0,
         deviceName: String,
         routedNodeID: String?,
-        usedRealMLX: Bool
+        usedRealMLX: Bool,
+        queueMs: Double? = nil,
+        loadMs: Double? = nil,
+        contextLimitTokens: Int? = nil,
+        truncatedTokens: Int? = nil
     ) {
         self.modelID = modelID
         self.prompt = prompt
@@ -485,6 +572,10 @@ public struct InferenceResult: Codable, Equatable, Sendable {
         self.deviceName = deviceName
         self.routedNodeID = routedNodeID
         self.usedRealMLX = usedRealMLX
+        self.queueMs = queueMs
+        self.loadMs = loadMs
+        self.contextLimitTokens = contextLimitTokens
+        self.truncatedTokens = truncatedTokens
     }
 }
 

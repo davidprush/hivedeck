@@ -8,6 +8,7 @@ let package = Package(
     ],
     products: [
         .library(name: "HiveDeckCore", targets: ["HiveDeckCore"]),
+        .library(name: "HiveDeckModelFit", targets: ["HiveDeckModelFit"]),
         .library(name: "HiveDeckDiscovery", targets: ["HiveDeckDiscovery"]),
         .library(name: "HiveDeckTelemetry", targets: ["HiveDeckTelemetry"]),
         .library(name: "HiveDeckMLX", targets: ["HiveDeckMLX"]),
@@ -29,6 +30,10 @@ let package = Package(
             dependencies: []
         ),
         .target(
+            name: "HiveDeckModelFit",
+            dependencies: ["HiveDeckCore"]
+        ),
+        .target(
             name: "HiveDeckDiscovery",
             dependencies: ["HiveDeckCore"]
         ),
@@ -40,6 +45,7 @@ let package = Package(
             name: "HiveDeckMLX",
             dependencies: [
                 "HiveDeckCore",
+                "HiveDeckModelFit",
                 "HiveDeckTelemetry",
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
@@ -57,6 +63,7 @@ let package = Package(
             name: "HiveDeckUI",
             dependencies: [
                 "HiveDeckCore",
+                "HiveDeckModelFit",
                 "HiveDeckDiscovery",
                 "HiveDeckTelemetry",
                 "HiveDeckMLX",
@@ -71,6 +78,7 @@ let package = Package(
             name: "HiveDeckWorker",
             dependencies: [
                 "HiveDeckCore",
+                "HiveDeckModelFit",
                 "HiveDeckTelemetry",
                 "HiveDeckMLX",
                 .product(name: "MLX", package: "mlx-swift"),
@@ -85,6 +93,7 @@ let package = Package(
             name: "HiveDeckPeerCLI",
             dependencies: [
                 "HiveDeckCore",
+                "HiveDeckModelFit",
                 "HiveDeckDiscovery",
                 "HiveDeckTelemetry",
                 "HiveDeckMLX",
@@ -95,6 +104,7 @@ let package = Package(
             name: "HiveDeckTests",
             dependencies: [
                 "HiveDeckCore",
+                "HiveDeckModelFit",
                 "HiveDeckDiscovery",
                 "HiveDeckTelemetry",
                 "HiveDeckMLX",

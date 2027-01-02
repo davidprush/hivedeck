@@ -122,7 +122,12 @@ public final class UserlandTelemetryCollector: @unchecked Sendable {
                 batteryPercent: power.batteryPercent,
                 decodeHistory: decodeHistory,
                 prefillHistory: prefillHistory,
-                gpuHistory: gpuHistory
+                gpuHistory: gpuHistory,
+                metalDeviceName: gpu.deviceName,
+                recommendedMaxWorkingSetGB: gpu.recommendedMaxWorkingSetGB > 0 ? gpu.recommendedMaxWorkingSetGB : nil,
+                availableMemoryGB: max(0, ((mem.totalGB - mem.usedGB) * 10).rounded() / 10.0),
+                freeDiskGB: Self.readFreeDiskGB(),
+                memoryPressure: mem.swapUsedMB >= 2048 ? "CRITICAL" : (mem.swapUsedMB >= 1024 ? "WARN" : "NORMAL")
             )
         }
     }
@@ -229,6 +234,14 @@ public final class UserlandTelemetryCollector: @unchecked Sendable {
             }
         }
         return PowerUserlandReading(source: "AC Power", batteryPercent: nil)
+    }
+
+    public static func readFreeDiskGB() -> Double? {
+        guard let attrs = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()),
+              let freeBytes = attrs[.systemFreeSize] as? NSNumber else {
+            return nil
+        }
+        return ((freeBytes.doubleValue / 1_073_741_824.0) * 10).rounded() / 10.0
     }
 
     private static func numberValue(_ any: Any?) -> Double? {

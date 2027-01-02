@@ -5,6 +5,7 @@ import HiveDeckCore
 import HiveDeckDiscovery
 import HiveDeckTelemetry
 import HiveDeckMLX
+import HiveDeckModelFit
 import HiveDeckResilience
 
 public enum HiveDeckTab: String, CaseIterable, Identifiable, Sendable {
@@ -167,12 +168,19 @@ public final class SwarmViewModel {
     public var liveTelemetry: InferenceTelemetrySnapshot = InferenceTelemetrySnapshot()
     public var lastCancelLatencyMs: Double?
 
+    // HiveDeck 2.4.0: Model-Fit Advisor & Per-Reply Calibration
+    public var advisorContextTokens: Int = 8192
+    public var preferredKVBits: Int? = 4
+    public var showModelFitMatrix: Bool = true
+    public let speedCalibrationStore: SpeedCalibrationStore
+
     // HiveDeck 2.1.0: Unified Swarm Scope, Topology Selection, 60s Rolling History & Role Presets
     public var modelAdvisorScope: ModelAdvisorScope = .singleMac
     public var selectedTopologyNodeID: String?
     public var telemetryHistory: TelemetryHistoryBuffer = TelemetryHistoryBuffer()
     public var activeRolePreset: RolePreset? = .balanced
     internal var activeInferenceTask: Task<Void, Never>?
+    private var activeTurnFirstTokenTime: CFAbsoluteTime?
 
     // HiveDeck 2.0.0: Scoped Project Workspace
     public let workspaceManager = ProjectWorkspaceManager()
@@ -262,7 +270,11 @@ public final class SwarmViewModel {
         )
         self.autoStartNetworking = autoStartNetworking
         self.selectedTab = initialTab
-        self.appearanceStore = AppearanceStore(directory: persistenceStore.storeURL.deletingLastPathComponent())
+        let storeDir = persistenceStore.storeURL.deletingLastPathComponent()
+        self.speedCalibrationStore = SpeedCalibrationStore(
+            storageURL: useFixtureSwarm ? nil : storeDir.appendingPathComponent("speed-calibration.json")
+        )
+        self.appearanceStore = AppearanceStore(directory: storeDir)
         if let initialTheme {
             self.themeMode = initialTheme
         } else if !useFixtureSwarm, case .loaded(let saved) = appearanceStore.load() {
@@ -1377,15 +1389,20 @@ public final class SwarmViewModel {
                     effectivePrompt = research.fencedContext + "\n\nUser Question: " + trimmed
                 }
 
+                let descriptor = self.selectedModelDescriptor
+                let effectiveContextLimit = min(descriptor.maxContextTokens, self.advisorContextTokens)
                 let req = InferenceRequest(
                     prompt: effectivePrompt,
                     modelID: activePlan.modelID,
                     maxTokens: 256,
                     deterministic: true,
-                    kvBits: 4,
-                    maxContextTokens: self.selectedModelDescriptor.recommendedContextTokens,
+                    kvBits: self.preferredKVBits ?? 4,
+                    maxContextTokens: effectiveContextLimit,
                     projectPrefixDigest: prefixDigest
                 )
+
+                let sendStart = CFAbsoluteTimeGetCurrent()
+                self.activeTurnFirstTokenTime = nil
 
                 let finalCitations = citations
                 let res = try await self.mlxEngine.runStreamingInference(
@@ -1397,6 +1414,9 @@ public final class SwarmViewModel {
                         Task { @MainActor in
                             guard let self else { return }
                             if case .token(let tok, let snap) = event {
+                                if self.activeTurnFirstTokenTime == nil {
+                                    self.activeTurnFirstTokenTime = CFAbsoluteTimeGetCurrent()
+                                }
                                 self.liveTelemetry = snap
                                 if let idx = self.chatMessages.firstIndex(where: { $0.id == assistantID }) {
                                     let prev = self.chatMessages[idx].content
@@ -1409,16 +1429,38 @@ public final class SwarmViewModel {
                 )
                 self.lastInferenceResult = res
                 self.compositor = self.mlxEngine.compositorMetrics
+                let monotonicTTFTMs = self.activeTurnFirstTokenTime.map { max(0, ($0 - sendStart) * 1000.0) } ?? res.ttftMs
+                let contextLimit = res.contextLimitTokens ?? effectiveContextLimit
+                let contextUsed = res.promptTokens + res.tokensGenerated
                 let metrics = ChatTurnMetrics(
                     decodeTokPerSec: res.decodeTokPerSec,
                     prefillTokPerSec: res.prefillTokPerSec,
                     tokensGenerated: res.tokensGenerated,
                     prefixCacheHitRate: res.prefixCacheHitRate,
                     deviceName: res.deviceName,
-                    ttftMs: res.ttftMs,
+                    ttftMs: (monotonicTTFTMs * 10).rounded() / 10.0,
                     wiredVRAMPercent: res.wiredVRAMPercent,
-                    kvCacheMB: res.kvCacheMB
+                    kvCacheMB: res.kvCacheMB,
+                    schemaVersion: 1,
+                    queueMs: res.queueMs ?? 0,
+                    loadMs: res.loadMs ?? 0,
+                    promptTokens: res.promptTokens,
+                    contextUsedTokens: contextUsed,
+                    contextLimitTokens: contextLimit,
+                    truncatedTokens: res.truncatedTokens ?? 0,
+                    status: res.usedRealMLX ? .completed : .stub,
+                    isStubWorker: !res.usedRealMLX
                 )
+                if res.usedRealMLX, res.tokensGenerated >= 2, res.decodeTokPerSec > 0,
+                   let localNode = self.plan.visibleNodes.first(where: { $0.isLocal }) {
+                    self.speedCalibrationStore.record(
+                        chipName: localNode.chipName,
+                        modelID: res.modelID,
+                        quantization: descriptor.quantization,
+                        contextTokens: contextLimit,
+                        decodeTokPerSec: res.decodeTokPerSec
+                    )
+                }
                 if let idx = self.chatMessages.firstIndex(where: { $0.id == assistantID }) {
                     self.chatMessages[idx] = HiveDeckChatMessage(id: assistantID, role: .assistant, content: res.generatedText, metrics: metrics, citations: citations)
                 }
@@ -1430,16 +1472,46 @@ public final class SwarmViewModel {
                 self.appendFeed(
                     kind: .parity,
                     roleTag: "DOCTOR",
-                    message: String(format: "Chat MLX turn: %.1f tok/s decode · TTFT %.0f ms · %d tokens", res.decodeTokPerSec, res.ttftMs, res.tokensGenerated)
+                    message: String(format: "Chat MLX turn: %.1f tok/s decode · TTFT %.0f ms · %d/%d ctx", res.decodeTokPerSec, metrics.ttftMs, contextUsed, contextLimit)
                 )
             } catch is CancellationError {
                 self.inferenceErrorMessage = "Inference cancelled."
+                self.finalizeCancelledChatMessage(id: assistantID, citations: [], contextLimit: min(self.selectedModelDescriptor.maxContextTokens, self.advisorContextTokens))
             } catch let err as MLXRuntimeError where err == .cancelled {
                 self.inferenceErrorMessage = "Inference cancelled."
+                self.finalizeCancelledChatMessage(id: assistantID, citations: [], contextLimit: min(self.selectedModelDescriptor.maxContextTokens, self.advisorContextTokens))
             } catch {
                 self.inferenceErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    private func finalizeCancelledChatMessage(id: String, citations: [WebCitation], contextLimit: Int) {
+        guard let idx = chatMessages.firstIndex(where: { $0.id == id }) else { return }
+        let existing = chatMessages[idx]
+        let snap = liveTelemetry
+        let partialMetrics = ChatTurnMetrics(
+            decodeTokPerSec: snap.decodeTokPerSec,
+            prefillTokPerSec: snap.prefillTokPerSec,
+            tokensGenerated: max(0, snap.contextTokensUsed),
+            prefixCacheHitRate: snap.prefixCacheHitRate,
+            deviceName: plan.visibleNodes.first(where: { $0.isLocal })?.chipName ?? "Apple Silicon GPU",
+            ttftMs: snap.ttftMs,
+            wiredVRAMPercent: snap.wiredVRAMPercent,
+            kvCacheMB: snap.kvCacheMB,
+            schemaVersion: 1,
+            contextUsedTokens: snap.contextTokensUsed > 0 ? snap.contextTokensUsed : nil,
+            contextLimitTokens: contextLimit,
+            status: .cancelled
+        )
+        chatMessages[idx] = HiveDeckChatMessage(
+            id: existing.id,
+            role: .assistant,
+            content: existing.content,
+            timestamp: existing.timestamp,
+            metrics: partialMetrics,
+            citations: citations
+        )
     }
 
     public func runInferencePrompt() {

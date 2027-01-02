@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import HiveDeckCore
 import HiveDeckMLX
+import HiveDeckModelFit
 
 extension SwarmViewModel {
     // MARK: - Phase 1: Smart Model Advisor, Memory Guardrails & <250 ms Cancel
@@ -366,7 +367,7 @@ extension SwarmViewModel {
                 HiveDeckChatMessage(
                     role: .assistant,
                     content: "I inspected Sources/MemoryGuard.swift and prepared a unified diff enabling 4-bit QuantizedKVCache by default and capping the safe GPU budget to 72% of unified RAM. Review and click Approve (with automatic Undo snapshot) on the right.",
-                    metrics: ChatTurnMetrics(decodeTokPerSec: 42.6, prefillTokPerSec: 388.0, tokensGenerated: 44, prefixCacheHitRate: 0.78, deviceName: "Apple M4 Pro", ttftMs: 118, wiredVRAMPercent: 61, kvCacheMB: 256)
+                    metrics: ChatTurnMetrics(decodeTokPerSec: 42.6, prefillTokPerSec: 388.0, tokensGenerated: 44, prefixCacheHitRate: 0.78, deviceName: "Apple M4 Pro", ttftMs: 118, wiredVRAMPercent: 61, kvCacheMB: 256, schemaVersion: 1, queueMs: 0, loadMs: 0, promptTokens: 1820, contextUsedTokens: 1864, contextLimitTokens: 8192, truncatedTokens: 0, status: .completed, isStubWorker: false)
                 )
             ]
         case "research":
@@ -386,7 +387,7 @@ extension SwarmViewModel {
                 HiveDeckChatMessage(
                     role: .assistant,
                     content: "On a 24 GB Apple Silicon Mac, Metal typically reports a ~17.3 GB recommendedMaxWorkingSetSize [3]. Setting MLX Memory.memoryLimit and Memory.cacheLimit within that budget prevents WindowServer stalls [1], while enabling 4-bit quantized KV cache (kvBits = 4) reduces KV-cache memory by roughly 4x so 26B–27B 4-bit models stay safely inside the 17.3 GB GPU envelope [2].",
-                    metrics: ChatTurnMetrics(decodeTokPerSec: 54.2, prefillTokPerSec: 412.0, tokensGenerated: 68, prefixCacheHitRate: 0.64, deviceName: "Apple M4 Pro", ttftMs: 96, wiredVRAMPercent: 58, kvCacheMB: 224),
+                    metrics: ChatTurnMetrics(decodeTokPerSec: 54.2, prefillTokPerSec: 412.0, tokensGenerated: 68, prefixCacheHitRate: 0.64, deviceName: "Apple M4 Pro", ttftMs: 96, wiredVRAMPercent: 58, kvCacheMB: 224, schemaVersion: 1, queueMs: 0, loadMs: 0, promptTokens: 2140, contextUsedTokens: 2208, contextLimitTokens: 8192, truncatedTokens: 0, status: .completed, isStubWorker: false),
                     citations: cites
                 )
             ]
@@ -394,8 +395,141 @@ extension SwarmViewModel {
             selectedTab = .settings
             apiBridgeConfig = LocalAPIBridgeConfig(enabled: false, mcpEnabled: false, port: 11435)
             apiBridgeStatusText = "Off (loopback 127.0.0.1:11435/v1 · opt-in)"
+        case "model-fit":
+            selectedTab = .settings
+            showModelFitMatrix = true
+            advisorContextTokens = 8192
+            apiBridgeConfig = LocalAPIBridgeConfig(enabled: false, mcpEnabled: false, port: 11435)
+            apiBridgeStatusText = "Off (loopback 127.0.0.1:11435/v1 · opt-in)"
+            if plan.nodes.count >= 4 {
+                plan.nodes[0].chipName = "Apple M4 Max"
+                plan.nodes[0].memoryTotalGB = 64
+                plan.nodes[0].telemetry.memoryTotalGB = 64
+                plan.nodes[0].telemetry.memoryUsedGB = 14.0
+                plan.nodes[0].telemetry.recommendedMaxWorkingSetGB = 46.0
+                plan.nodes[0].telemetry.availableMemoryGB = 50.0
+                plan.nodes[0].localModelsEnabled = true
+
+                plan.nodes[1].chipName = "Apple M4 Pro"
+                plan.nodes[1].memoryTotalGB = 24
+                plan.nodes[1].telemetry.memoryTotalGB = 24
+                plan.nodes[1].telemetry.memoryUsedGB = 6.2
+                plan.nodes[1].telemetry.recommendedMaxWorkingSetGB = 17.3
+                plan.nodes[1].telemetry.availableMemoryGB = 18.8
+                plan.nodes[1].localModelsEnabled = true
+
+                plan.nodes[2].chipName = "Apple M4"
+                plan.nodes[2].memoryTotalGB = 16
+                plan.nodes[2].telemetry.memoryTotalGB = 16
+                plan.nodes[2].telemetry.memoryUsedGB = 5.4
+                plan.nodes[2].telemetry.recommendedMaxWorkingSetGB = 11.5
+                plan.nodes[2].telemetry.availableMemoryGB = 11.2
+                plan.nodes[2].localModelsEnabled = true
+
+                plan.nodes[3].chipName = "Apple M1"
+                plan.nodes[3].memoryTotalGB = 16
+                plan.nodes[3].telemetry.memoryTotalGB = 16
+                plan.nodes[3].telemetry.memoryUsedGB = 4.8
+                plan.nodes[3].telemetry.recommendedMaxWorkingSetGB = 11.5
+                plan.nodes[3].telemetry.availableMemoryGB = 11.2
+                plan.nodes[3].localModelsEnabled = false
+                plan.nodes[3].footnote = "local models disabled"
+            }
+        case "chat-metrics":
+            selectedTab = .chat
+            chatMessages = [
+                HiveDeckChatMessage(role: .user, content: "Compare unified memory fit for Qwen3.8 27B and Gemma 4 26B across our paired Macs at 8K context."),
+                HiveDeckChatMessage(
+                    role: .assistant,
+                    content: "At 8K context with 4-bit KV cache, Qwen3.8 27B needs about 16.9 GB peak and fits comfortably on 64 GB+ Macs while running tight on a 24 GB Mac (17.3 GB budget). Gemma 4 26B-A4B needs about 16.1 GB peak and decodes faster because only 4B parameters are active per token. Any Mac with local models disabled is excluded before loading.",
+                    metrics: ChatTurnMetrics(
+                        decodeTokPerSec: 42.6,
+                        prefillTokPerSec: 388.0,
+                        tokensGenerated: 84,
+                        prefixCacheHitRate: 0.78,
+                        deviceName: "Apple M5 Pro",
+                        ttftMs: 420,
+                        wiredVRAMPercent: 61,
+                        kvCacheMB: 256,
+                        schemaVersion: 1,
+                        queueMs: 0,
+                        loadMs: 0,
+                        promptTokens: 2140,
+                        contextUsedTokens: 2224,
+                        contextLimitTokens: 8192,
+                        truncatedTokens: 0,
+                        status: .completed,
+                        isStubWorker: false
+                    )
+                ),
+                HiveDeckChatMessage(role: .user, content: "Summarize the full module graph and every test target in detail."),
+                HiveDeckChatMessage(
+                    role: .assistant,
+                    content: "HiveDeck splits core types, pure model-fit math, Bonjour/TLS discovery, userland Metal/IOKit telemetry, MLX runtime guardrails, and SwiftUI views into independent modules…",
+                    metrics: ChatTurnMetrics(
+                        decodeTokPerSec: 39.4,
+                        prefillTokPerSec: 310.0,
+                        tokensGenerated: 46,
+                        prefixCacheHitRate: 0.52,
+                        deviceName: "Apple M5 Pro",
+                        ttftMs: 510,
+                        wiredVRAMPercent: 64,
+                        kvCacheMB: 312,
+                        schemaVersion: 1,
+                        queueMs: 12,
+                        loadMs: 0,
+                        promptTokens: 6410,
+                        contextUsedTokens: 6456,
+                        contextLimitTokens: 8192,
+                        truncatedTokens: 0,
+                        status: .cancelled,
+                        isStubWorker: false
+                    )
+                )
+            ]
         default:
             selectedTab = .fleet
         }
+    }
+
+    // MARK: - Model-Fit Advisor (Feature 1)
+
+    /// Evaluates fit and expected decode speed for a catalog model on a given Mac.
+    public func modelFitResult(for model: MLXModelDescriptor, node: SwarmNode) -> ModelFitResult {
+        let catalogSpecs = MLXModelDescriptor.curatedCatalog.map { $0.toFitCatalogSpec() }
+        let loadedID = node.isLocal ? lastInferenceResult?.modelID : nil
+        let loadedGB = loadedID.map { MLXModelDescriptor.descriptor(for: $0).estimatedMemoryGB }
+        let hw = ModelFitHardwareSnapshot.from(
+            node: node,
+            currentlyLoadedModelID: loadedID,
+            currentlyLoadedModelMemoryGB: loadedGB
+        )
+        return ModelFitCalculator.assess(
+            model: model.toFitCatalogSpec(),
+            hardware: hw,
+            contextTokens: advisorContextTokens,
+            kvBits: preferredKVBits ?? 4,
+            catalog: catalogSpecs,
+            calibrationStore: speedCalibrationStore
+        )
+    }
+
+    /// Toggles the per-Mac local-models capability flag (never hostname-based).
+    public func setLocalModelsEnabled(_ enabled: Bool, for nodeID: String) {
+        guard let idx = plan.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+        plan.nodes[idx].localModelsEnabled = enabled
+        plan.revision += 1
+        plan.updatedAt = Date()
+        let name = plan.nodes[idx].displayName
+        statusBanner = enabled
+            ? "Local models enabled on \(name)"
+            : "Local models disabled on \(name) · excluded from model loading"
+        persistFleet()
+    }
+
+    /// Clears locally stored speed calibration samples (numeric tok/s only).
+    public func clearSpeedCalibration() {
+        speedCalibrationStore.clear()
+        statusBanner = "Cleared local speed calibration samples"
     }
 }
