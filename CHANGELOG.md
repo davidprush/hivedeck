@@ -2,6 +2,10 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.4.0] - 2027-01-01 (Build 224)
+### Fixed
+- The Settings heading stays on one line in narrow windows, and its note moves onto its own line below when both do not fit side by side.
+
 ## [2.4.0] - 2027-01-01 (Build 223)
 ### Changed
 - Restyled HiveDeck to the Scintora 1.2.1 interface standard (UI-only):

@@ -376,11 +376,71 @@ public struct ResilienceTabView: View {
     }
 }
 
+struct SettingsHeaderTextAttribute: TextAttribute {
+    enum Part { case heading, note }
+    let part: Part
+}
+
+/// Settings-only header: one line beside the full note when both fit; otherwise the note moves below.
+struct SettingsSectionHeader: View {
+    let title: String
+    let subtitle: String
+    let palette: HiveDeckPalette
+
+    private var heading: Text {
+        Text(palette.label(title.uppercased())).customAttribute(SettingsHeaderTextAttribute(part: .heading))
+    }
+
+    private var note: Text {
+        Text(subtitle).customAttribute(SettingsHeaderTextAttribute(part: .note))
+    }
+
+    private func headingView(flexible: Bool = false) -> some View {
+        heading
+            .font(.system(size: 10.5, weight: .semibold, design: palette.mono))
+            .tracking(palette.tracking(1.1))
+            .foregroundStyle(palette.textSecondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .minimumScaleFactor(flexible ? 0.85 : 1)
+            .fixedSize(horizontal: !flexible, vertical: true)
+    }
+
+    private func noteView(wrapping: Bool = false) -> some View {
+        note
+            .font(.system(size: 10.5, weight: .regular, design: palette.mono))
+            .foregroundStyle(palette.textMuted)
+            .lineLimit(wrapping ? nil : 1)
+            .fixedSize(horizontal: !wrapping, vertical: true)
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                headingView()
+                Spacer(minLength: 8)
+                noteView()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                headingView()
+                noteView()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                headingView(flexible: true)
+                noteView(wrapping: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 /// Unified Viewport-Locked Settings + Models View (HiveDeck 2.2.0).
 /// Zero outer window ScrollView: 3-band GeometryReader grid with Fleet typography/card parity.
 /// Only the Bonjour discovered peers list, long MLX prompt output, and 10-model catalog scroll internally.
 public struct SettingsTabView: View {
     public static let heading = "SETTINGS · MODELS, PAIRING, WEB RESEARCH, API BRIDGE & APPEARANCE"
+    static let headerNote = "Zero system password prompts · pure userland · 100% MIT Swift"
     @Bindable var vm: SwarmViewModel
 
     public init(vm: SwarmViewModel) {
@@ -400,9 +460,9 @@ public struct SettingsTabView: View {
         GeometryReader { geo in
             let layout = SettingsViewportMetrics.compute(size: geo.size)
             let content = VStack(alignment: .leading, spacing: layout.gap) {
-                MonoSectionHeader(
-                    Self.heading,
-                    subtitle: "Zero system password prompts · pure userland · 100% MIT Swift",
+                SettingsSectionHeader(
+                    title: Self.heading,
+                    subtitle: Self.headerNote,
                     palette: p
                 )
 

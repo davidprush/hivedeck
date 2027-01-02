@@ -264,4 +264,99 @@ struct HiveDeckScintoraRestyleTests {
         #expect(HiveDeckPalette.forLook(.slate).label(SettingsTabView.heading) == SettingsTabView.heading)
     }
 
+
+    @Test("Settings header stays on one line and shows the full note", arguments: [HiveDeckThemeMode.light, .dark])
+    func settingsHeaderNarrowAndWide(theme: HiveDeckThemeMode) {
+        let cases: [(CGSize, Bool)] = [
+            (CGSize(width: 780, height: 560), true),
+            (CGSize(width: 780, height: 560), false),
+            (CGSize(width: 860, height: 640), true),
+            (CGSize(width: 860, height: 640), false),
+            (CGSize(width: 1440, height: 960), true),
+            (CGSize(width: 1440, height: 960), false),
+        ]
+        for (size, drawer) in cases {
+            let vm = SwarmViewModel(useFixtureSwarm: true, initialTab: .settings, initialTheme: theme,
+                                    openChatDrawer: drawer, autoStartNetworking: false)
+            vm.stopTimers()
+            let probe = SettingsHeaderTestProbe()
+            let host = NSHostingView(rootView: SettingsHeaderTestRoot(vm: vm, size: size, probe: probe))
+            host.frame = NSRect(origin: .zero, size: size)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            for _ in 0..<3 {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            }
+            let label = "\(theme) \(Int(size.width))x\(Int(size.height)) drawer=\(drawer)"
+            let headings = probe.boxes.filter { $0.part == .heading }
+            let notes = probe.boxes.filter { $0.part == .note }
+            #expect(headings.count == 1, "\(label): heading count \(headings.count)")
+            #expect(notes.count == 1, "\(label): note count \(notes.count)")
+            guard let heading = headings.first, let note = notes.first else { continue }
+
+            #expect(heading.lines == 1, "\(label): heading has \(heading.lines) lines")
+            #expect(!heading.truncated, "\(label): heading truncated at this size")
+            #expect(!note.truncated, "\(label): note truncated")
+            let intersection = heading.rect.intersection(note.rect)
+            #expect(intersection.isNull || intersection.width < 0.5 || intersection.height < 0.5,
+                    "\(label): heading \(heading.rect) intersects note \(note.rect)")
+            for (name, box) in [("heading", heading), ("note", note)] {
+                #expect(box.rect.minX >= 0 && box.rect.maxX <= size.width && box.rect.minY >= 0 && box.rect.maxY <= size.height,
+                        "\(label): \(name) outside window: \(box.rect)")
+                for other in probe.boxes where other.part == nil {
+                    let overlap = box.rect.intersection(other.rect)
+                    #expect(overlap.isNull || overlap.width <= 1.5 || overlap.height <= 3,
+                            "\(label): \(name) \(box.rect) overlaps other text \(other.rect)")
+                }
+            }
+            if size.width == 1440 {
+                #expect(abs(heading.rect.midY - note.rect.midY) < 3, "\(label): wide header should keep both on one row")
+            } else if drawer {
+                #expect(note.rect.minY >= heading.rect.maxY - 0.5, "\(label): narrow note should be below heading")
+            }
+        }
+    }
+
+}
+
+struct SettingsHeaderTestBox {
+    let part: SettingsHeaderTextAttribute.Part?
+    let rect: CGRect
+    let lines: Int
+    let truncated: Bool
+}
+@MainActor final class SettingsHeaderTestProbe { var boxes: [SettingsHeaderTestBox] = [] }
+struct SettingsHeaderTestRoot: View {
+    let vm: SwarmViewModel
+    let size: CGSize
+    let probe: SettingsHeaderTestProbe
+    var body: some View {
+        HiveDeckRootView(vm: vm, inlineSheetsForSnapshot: true)
+            .frame(width: size.width, height: size.height)
+            .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+                GeometryReader { geo in
+                    let _ = record(layouts, geo)
+                    Color.clear
+                }
+            }
+    }
+    private func record(_ layouts: Text.LayoutKey.Value, _ geo: GeometryProxy) {
+        probe.boxes = layouts.compactMap { item in
+            let rects = item.layout.map { $0.typographicBounds.rect }
+            guard let first = rects.first else { return nil }
+            let origin = geo[item.origin]
+            var part: SettingsHeaderTextAttribute.Part?
+            for line in item.layout {
+                for run in line {
+                    if let attr = run[SettingsHeaderTextAttribute.self] { part = attr.part }
+                }
+            }
+            return SettingsHeaderTestBox(part: part, rect: rects.dropFirst().reduce(first) { $0.union($1) }
+                .offsetBy(dx: origin.x, dy: origin.y),
+                lines: rects.count, truncated: item.layout.isTruncated)
+        }
+    }
 }
