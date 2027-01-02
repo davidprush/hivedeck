@@ -4,7 +4,7 @@ Machine-oriented context for future Grok Bot sessions evaluating, testing, or ex
 
 ## Project Identity
 - **App:** HiveDeck (native macOS Apple Silicon MLX compute swarm desktop app)
-- **Current Release State:** `v2.5.0` (build `227`)
+- **Current Release State:** `v2.5.1` (build `228`)
 - **Language / Toolchain:** Swift 6.2 (`swift-tools-version: 6.2`), macOS 15+ (`arm64`), SwiftUI + AppKit + Metal + `mlx-swift` / `mlx-swift-lm`
 - **License:** MIT (`LICENSE`, `NOTICE`, `LICENSES/` — all bundled inside `HiveDeck.app`)
 
@@ -19,6 +19,7 @@ Machine-oriented context for future Grok Bot sessions evaluating, testing, or ex
 - **2.4.0 interface:** UI-only restyle to the Scintora interface standard: hand-built AppKit main window with behind-window blur, Scintora Light/Dark tokens (HUDdy and HUDdy Slate stay solid), AppKit menu bar in Scintora's order (HiveDeck, Swarm, Edit, View, Window), 17 pt header, muted status bar, 3-step Pair a Mac sheet (Find, Compare, Allow), mini switches, and masked pairing code and TLS fingerprint in Settings. Narrow Settings windows keep the heading on one line and move its note below.
 - Executables: `HiveDeckApp` (GUI), `HiveDeckWorker` (isolated MLX inference process), `HiveDeckPeerCLI` (bundled helper).
 
+- **2.5.1 patch:** Pairing retries skip wrong codes and unreachable peers and bound retry time. Fit reasons stay 11 pt. The context picker highlights the selected model recommended context, including 16K. Fit-table Mac columns shrink to stay visible when the window is wide enough. The TTFT pill does not repeat its label. Real-turn output uses exclusive create and a missing cached model exits non-zero.
 - **2.5.0 model-fit advisor:** Per-model recommended context is used for advisor fit unless the context picker overrides it. Small-model speed ranges are labeled rough. Legacy rosters that omit localModelsEnabled keep the locally known paired-Mac flag.
 
 ## Build, Test & Release Contract

@@ -220,6 +220,14 @@ public struct HiveDeckChatMessage: Identifiable, Equatable, Sendable {
 /// 2) Collapsible Fleet slide-over drawer,
 /// 3) Pop-out native macOS Window("HiveDeck Chat").
 public struct HiveDeckChatView: View {
+    static func pillTTFT(_ metrics: ChatTurnMetrics) -> String {
+        guard metrics.ttftMs > 0 else { return "—" }
+        if metrics.ttftMs >= 1000 {
+            return String(format: "%.2f s", metrics.ttftMs / 1000.0)
+        }
+        return String(format: "%.0f ms", metrics.ttftMs)
+    }
+
     private var latestReplyMetrics: ChatTurnMetrics? {
         vm.chatMessages.last(where: { $0.role == .assistant })?.metrics
     }
@@ -360,7 +368,7 @@ public struct HiveDeckChatView: View {
             HStack(spacing: narrow ? 6 : 8) {
                 metricPill(label: "DECODE", value: latestReplyMetrics?.formattedTokPerSec ?? "—", tint: p.blue, p: p)
                 if !narrow {
-                    metricPill(label: "TTFT", value: latestReplyMetrics?.formattedTTFT ?? "—", tint: p.green, p: p)
+                    metricPill(label: "TTFT", value: latestReplyMetrics.map(Self.pillTTFT) ?? "—", tint: p.green, p: p)
                     metricPill(label: "VRAM", value: String(format: "%.0f%%", vm.liveTelemetry.wiredVRAMPercent), tint: vm.liveTelemetry.wiredVRAMPercent > 85 ? p.amber : p.textPrimary, p: p)
                     metricPill(label: "KV 4-BIT", value: String(format: "%.0f MB", vm.liveTelemetry.kvCacheMB), tint: p.purple, p: p)
                 } else {

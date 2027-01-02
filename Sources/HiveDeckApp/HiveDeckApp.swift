@@ -212,6 +212,14 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             let localNode = vm.plan.visibleNodes.first(where: { $0.isLocal }) ?? vm.plan.visibleNodes.first
             let fitBefore = localNode.map { vm.modelFitResult(for: chosenDescriptor, node: $0) }
 
+            let chosenModelID = chosenDescriptor.modelID
+            if !RealTurnOutputPolicy.cachedModelExists(chosenModelID) {
+                fputs("[HiveDeck] Real turn failed: model is not cached\n", stderr)
+                RealTurnOutputPolicy.removeTemporaryDirectory(self.realTurnTempDir)
+                self.realTurnTempDir = nil
+                exit(3)
+            }
+
             vm.sendChatMessage()
 
             Task { @MainActor in
@@ -243,13 +251,13 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         rep.size = bounds.size
                         hosting.cacheDisplay(in: bounds, to: rep)
                         if let png = rep.representation(using: .png, properties: [:]) {
-                            if RealTurnOutputPolicy.canWrite(to: realOutPath) { try? png.write(to: URL(fileURLWithPath: realOutPath)) }
+                            RealTurnOutputPolicy.writeExclusive(png, to: realOutPath)
                         }
                     }
                 } else if let rep = hosting.bitmapImageRepForCachingDisplay(in: bounds) {
                     hosting.cacheDisplay(in: bounds, to: rep)
                     if let png = rep.representation(using: .png, properties: [:]) {
-                        if RealTurnOutputPolicy.canWrite(to: realOutPath) { try? png.write(to: URL(fileURLWithPath: realOutPath)) }
+                        RealTurnOutputPolicy.writeExclusive(png, to: realOutPath)
                     }
                 }
 
@@ -298,13 +306,15 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                         ]
                     }
                     if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
-                        if RealTurnOutputPolicy.canWrite(to: reportPath) { try? data.write(to: URL(fileURLWithPath: reportPath)) }
+                        RealTurnOutputPolicy.writeExclusive(data, to: reportPath)
                     }
                 }
 
+                let succeeded = lastAssistant?.metrics != nil && !(lastAssistant?.content ?? "").isEmpty
                 vm.stopTimers()
                 RealTurnOutputPolicy.removeTemporaryDirectory(self.realTurnTempDir)
                 self.realTurnTempDir = nil
+                if !succeeded { exit(4) }
                 NSApp.terminate(nil)
             }
             return

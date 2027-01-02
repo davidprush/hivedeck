@@ -2,6 +2,14 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.5.1] - 2027-01-02 (Build 228)
+
+- **Pairing retries:** Wrong pairing codes and unreachable peers fail immediately. Only a brief listener rebind is retried, and total retry time is bounded.
+- **Model-fit advisor:** Fit reasons use 11 pt wrapping text in every state. The context picker highlights the selected model's recommended context, including 16K. Later Mac columns stay reachable at 780 and 1440 pt.
+- **Chat metrics:** The TTFT pill no longer repeats the TTFT label.
+- **Capitalization:** Restored "Pair Mac" and "Local API bridge".
+- **Real-turn output:** Exclusive create refuses dangling symlinks and does not follow links. A missing cached model fails fast with a non-zero exit.
+
 ## [2.5.0] - 2027-01-02 (Build 227)
 ### Fixed
 - **Re-pairing after unenroll:** Closed the listener as soon as a Mac unenrolls, kept the published port, and restarted it only after the cluster key rotation finished. Pairing waits for a local rotation and retries briefly while a peer is rebinding. A delayed removal roster from a cluster this Mac already left is ignored, and a loopback host is not relabeled unknown when path evidence expires.

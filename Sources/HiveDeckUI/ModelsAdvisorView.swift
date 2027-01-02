@@ -519,54 +519,62 @@ public struct ModelFitMatrixView: View {
                 }
             }
 
-            // Bounded internal 2D scroll matrix
-            ScrollView([.vertical, .horizontal], showsIndicators: true) {
+            // Model column stays pinned. Mac columns scroll horizontally when they cannot all fit.
+            GeometryReader { geo in
+            let fitted = fittedColumnWidths(available: geo.size.width, macCount: nodes.count, modelPreferred: modelColWidth, macPreferred: macColWidth)
+            HStack(alignment: .top, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    // Header row
-                    HStack(spacing: 0) {
-                        Text("Model")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(p.textSecondary)
-                            .frame(width: modelColWidth, alignment: .leading)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-
-                        ForEach(nodes) { node in
-                            macColumnHeader(node: node, p: p)
-                                .frame(width: macColWidth, alignment: .leading)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 5)
-                        }
-                    }
-                    .background(p.surface.opacity(0.85))
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(p.border).frame(height: p.hairline)
-                    }
-
-                    // Model rows
+                    Text("Model")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(p.textSecondary)
+                        .frame(width: fitted.model, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(p.surface.opacity(0.85))
                     ForEach(MLXModelDescriptor.curatedCatalog) { model in
                         let isSelected = vm.plan.modelID == model.modelID
-                        HStack(spacing: 0) {
-                            modelRowHeader(model: model, selected: isSelected, p: p)
-                                .frame(width: modelColWidth, alignment: .leading)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, compact ? 5 : 6)
-
-                            ForEach(nodes) { node in
-                                let fit = vm.modelFitResult(for: model, node: node)
-                                fitCell(fit: fit, p: p)
-                                    .frame(width: macColWidth, alignment: .leading)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, compact ? 4 : 5)
+                        modelRowHeader(model: model, selected: isSelected, p: p)
+                            .frame(width: fitted.model, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, compact ? 5 : 6)
+                            .background(isSelected ? p.blue.opacity(0.08) : Color.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture { vm.selectModel(model) }
+                    }
+                }
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 0) {
+                                ForEach(nodes) { node in
+                                    macColumnHeader(node: node, p: p)
+                                        .frame(width: fitted.mac, alignment: .leading)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 5)
+                                        .id(node.id)
+                                }
+                            }
+                            .background(p.surface.opacity(0.85))
+                            ForEach(MLXModelDescriptor.curatedCatalog) { model in
+                                let isSelected = vm.plan.modelID == model.modelID
+                                HStack(spacing: 0) {
+                                    ForEach(nodes) { node in
+                                        let fit = vm.modelFitResult(for: model, node: node)
+                                        fitCell(fit: fit, p: p)
+                                            .frame(width: fitted.mac, alignment: .leading)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, compact ? 4 : 5)
+                                    }
+                                }
+                                .background(isSelected ? p.blue.opacity(0.08) : Color.clear)
+                                .contentShape(Rectangle())
+                                .onTapGesture { vm.selectModel(model) }
                             }
                         }
-                        .background(isSelected ? p.blue.opacity(0.08) : Color.clear)
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(p.border.opacity(0.55)).frame(height: p.hairline)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            vm.selectModel(model)
+                    }
+                    .onAppear {
+                        if ProcessInfo.processInfo.arguments.contains("--fit-scroll-trailing"), let last = nodes.last {
+                            proxy.scrollTo(last.id, anchor: .trailing)
                         }
                     }
                 }
@@ -574,7 +582,19 @@ public struct ModelFitMatrixView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(p.surface.opacity(0.45), in: RoundedRectangle(cornerRadius: p.radius(8)))
             .overlay(RoundedRectangle(cornerRadius: p.radius(8)).stroke(p.border, lineWidth: p.hairline))
+            }
         }
+    }
+
+    private func fittedColumnWidths(available: CGFloat, macCount: Int, modelPreferred: CGFloat, macPreferred: CGFloat) -> (model: CGFloat, mac: CGFloat) {
+        let count = max(macCount, 1)
+        let modelOuter = min(modelPreferred + 16, max(136, available * 0.24))
+        let remaining = max(0, available - modelOuter)
+        let macOuter = remaining / CGFloat(count)
+        if macOuter >= 108 {
+            return (max(120, modelOuter - 16), max(96, macOuter - 12))
+        }
+        return (modelPreferred, macPreferred)
     }
 
     private func contextPickerStrip(p: HiveDeckPalette) -> some View {
@@ -583,7 +603,7 @@ public struct ModelFitMatrixView: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(p.textSecondary)
             ForEach(contextOptions, id: \.self) { ctx in
-                let active = vm.advisorContextTokens == ctx
+                let active = (vm.advisorContextOverrideTokens ?? vm.selectedModelDescriptor.recommendedContextTokens) == ctx
                 Button("\(ctx / 1024)K") {
                     vm.setAdvisorContextTokens(ctx)
                 }
@@ -743,9 +763,11 @@ public struct ModelFitMatrixView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(fit.reason)
-                    .font(.system(size: 8.5))
+                    .font(.system(size: 11))
                     .foregroundStyle(p.textMuted)
-                    .lineLimit(2)
+                    .lineLimit(6)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             if let firstSuggestion = fit.suggestions.first, fit.category == .tight || fit.category == .doesNotFit {

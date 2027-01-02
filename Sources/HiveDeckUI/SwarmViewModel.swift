@@ -1009,14 +1009,16 @@ public final class SwarmViewModel {
                 await self.waitForClusterKeyRotation()
                 var result: PairedPeerResult
                 var attempt = 0
+                let retryStarted = Date()
                 while true {
                     do {
                         result = try await discovery.pairWithAddresses(hosts: hosts, port: port, code: code)
                         break
                     } catch {
                         attempt += 1
-                        // The peer may still be rebinding its listener after rotating its cluster key.
-                        if attempt >= 12 { throw error }
+                        // Retry only a brief listener rebind. Wrong codes and unreachable peers fail immediately.
+                        let elapsed = Date().timeIntervalSince(retryStarted)
+                        if !PairingRetryPolicy.shouldRetry(error, attempt: attempt, elapsed: elapsed) { throw error }
                         try await Task.sleep(for: .milliseconds(150))
                     }
                 }

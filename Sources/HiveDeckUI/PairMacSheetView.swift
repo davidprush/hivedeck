@@ -273,7 +273,7 @@ public struct PairMacSheetView: View {
                 vm.pairSheetStep = .compare
             }
             .buttonStyle(SuitePush())
-            Button("Pair mac") {
+            Button("Pair Mac") {
                 if !vm.manualHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !vm.manualCode.isEmpty {
                     vm.pairManually()
                 } else {
