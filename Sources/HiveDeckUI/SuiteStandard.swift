@@ -385,22 +385,17 @@ public struct SuiteSegments<T: Equatable>: View {
 public extension String {
     /// Converts uppercase panel/section headings to Scintora sentence case while preserving technical acronyms.
     var suiteTitle: String {
-        let acronyms: Set<String> = [
-            "MLX", "GPU", "KV", "TLS", "TB", "HUD", "HUDs", "Mac", "Macs", "API", "MCP", "VRAM", "RDMA",
-            "CLI", "HTTP", "TCP", "RTT", "GB", "Wi-Fi", "IOKit", "Metal", "Metal/IOKit", "Mach", "RAM", "CPU",
-            "LAN", "SSH", "ID", "URL", "JSON", "RPC", "OpenAI"
-        ]
-        let acronymMap: [String: String] = Dictionary(uniqueKeysWithValues: acronyms.map { ($0.uppercased(), $0) })
         let words = self.split(separator: " ", omittingEmptySubsequences: false)
         return words.enumerated().map { idx, raw in
             let s = String(raw)
-            if let exact = acronymMap[s.uppercased()] { return exact }
             if s.hasPrefix("v") && s.dropFirst().first?.isNumber == true { return s }
             if s.contains("127.0.0.1") || s.contains("://") || s.hasPrefix("_") { return s }
             let isAllCaps = s.count > 1 && s == s.uppercased() && s.rangeOfCharacter(from: .letters) != nil
-            if isAllCaps {
-                return idx == 0 ? s.capitalized : s.lowercased()
-            }
+            let converted = HiveDeckPalette.sentenceCaseLabel((idx == 0 ? "" : "X ") + s)
+            let result = idx == 0 ? converted : String(converted.dropFirst(2))
+            if isAllCaps { return result }
+            let acronyms: Set<String> = ["api", "apis", "mcp", "tls", "mlx", "hf", "kv", "gpu", "cpu", "rdma", "vram", "ip", "url", "json", "rpc"]
+            if acronyms.contains(s.lowercased()) { return result }
             return s
         }.joined(separator: " ")
     }

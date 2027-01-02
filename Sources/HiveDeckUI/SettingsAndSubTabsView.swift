@@ -344,7 +344,7 @@ public struct ResilienceTabView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(report.checks) { item in
                         HStack {
-                            Text(item.status.rawValue)
+                            Text(p.displayLabel(item.status.rawValue))
                                 .font(.system(size: 9.5, weight: .bold, design: p.mono))
                                 .foregroundStyle(item.status == .pass ? p.green : (item.status == .warn ? p.amber : p.red))
                                 .frame(width: 44, alignment: .leading)
@@ -380,6 +380,7 @@ public struct ResilienceTabView: View {
 /// Zero outer window ScrollView: 3-band GeometryReader grid with Fleet typography/card parity.
 /// Only the Bonjour discovered peers list, long MLX prompt output, and 10-model catalog scroll internally.
 public struct SettingsTabView: View {
+    public static let heading = "SETTINGS · MODELS, PAIRING, WEB RESEARCH, API BRIDGE & APPEARANCE"
     @Bindable var vm: SwarmViewModel
 
     public init(vm: SwarmViewModel) {
@@ -400,7 +401,7 @@ public struct SettingsTabView: View {
             let layout = SettingsViewportMetrics.compute(size: geo.size)
             let content = VStack(alignment: .leading, spacing: layout.gap) {
                 MonoSectionHeader(
-                    "SETTINGS · MODELS, PAIRING, WEB RESEARCH, API BRIDGE & APPEARANCE",
+                    Self.heading,
                     subtitle: "Zero system password prompts · pure userland · 100% MIT Swift",
                     palette: p
                 )
@@ -1130,7 +1131,7 @@ public struct SettingsTabView: View {
                     }
                     if let parity = vm.lastParityResult {
                         HStack(spacing: 6) {
-                            Text(parity.passed ? "PARITY PASS" : "PARITY FAIL")
+                            Text(p.label(parity.passed ? "PARITY PASS" : "PARITY FAIL"))
                                 .font(.system(size: 9.5, weight: .bold, design: p.mono))
                                 .foregroundStyle(parity.passed ? p.green : p.red)
                             Text(parity.summary)

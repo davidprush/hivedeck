@@ -243,4 +243,25 @@ struct HiveDeckScintoraRestyleTests {
         #expect(light.label("ACTIVE SCOPE & KV POLICY") == "Active scope & KV policy")
     }
 
+
+    @Test("Settings heading and punctuated labels preserve technical acronyms")
+    func settingsHeadingPreservesAcronyms() {
+        for look in [HiveDeckLook.light, .dark] {
+            let p = HiveDeckPalette.forLook(look)
+            #expect(p.label(SettingsTabView.heading) == "Settings · models, pairing, web research, API bridge & appearance")
+            #expect(p.label("CONNECT TO API, MCP, TLS, MLX, HF, KV") == "Connect to API, MCP, TLS, MLX, HF, KV")
+            #expect(p.label("ROUTES (API) / CPU-GPU & TLS/MCP") == "Routes (API) / CPU-GPU & TLS/MCP")
+            #expect(p.label("JOIN PEER · ORDERED HOST / IP / TAILSCALE FALLBACK") == "Join peer · ordered host / IP / Tailscale fallback")
+            #expect(p.label("POOLED 3-MAC SWARM BUDGET (70B)") == "Pooled 3-Mac swarm budget (70B)")
+            #expect(p.label("USERLAND METAL/IOKIT · WI-FI") == "Userland Metal/IOKit · Wi-Fi")
+            #expect(p.label("SANDBOXED RUN_CMD · EXPLICIT APPROVAL") == "Sandboxed run_cmd · explicit approval")
+            #expect(p.displayLabel("USER") == "User")
+            #expect(p.displayLabel("MLX SWARM") == "MLX swarm")
+            #expect(p.displayLabel("PASS") == "Pass")
+            #expect(p.displayLabel("Flagship Swarm Coder") == "Flagship Swarm Coder")
+        }
+        #expect("CONNECT TO API, MCP & HF".suiteTitle == "Connect to API, MCP & HF")
+        #expect(HiveDeckPalette.forLook(.slate).label(SettingsTabView.heading) == SettingsTabView.heading)
+    }
+
 }

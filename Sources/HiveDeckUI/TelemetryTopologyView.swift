@@ -807,7 +807,7 @@ public struct TelemetryTopologyView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(title)
+                Text(p.displayLabel(title))
                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textMuted)
                 Spacer()
@@ -895,7 +895,7 @@ public struct TelemetryTopologyView: View {
             HStack {
                 MonoSectionHeader("PER-STAGE PIPELINE & COMPOSITOR", palette: p)
                 Spacer()
-                Text("Parity \(vm.compositor.parityStatus.rawValue)")
+                Text(p.isNative ? "Parity \(p.label(vm.compositor.parityStatus.rawValue).lowercased())" : "Parity \(vm.compositor.parityStatus.rawValue)")
                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                     .foregroundStyle(parityColor)
                     .padding(.horizontal, 8)

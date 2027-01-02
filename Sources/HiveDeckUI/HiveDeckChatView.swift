@@ -211,7 +211,7 @@ public struct HiveDeckChatView: View {
                 } else {
                     metricPill(label: "KV HIT", value: String(format: "%.0f%%", vm.compositor.prefixCacheHitRate * 100), tint: p.purple, p: p)
                 }
-                metricPill(label: "PARITY", value: vm.compositor.parityStatus.rawValue, tint: vm.compositor.parityStatus == .pass ? p.green : p.amber, p: p)
+                metricPill(label: "PARITY", value: p.displayLabel(vm.compositor.parityStatus.rawValue), tint: vm.compositor.parityStatus == .pass ? p.green : p.amber, p: p)
                 Spacer(minLength: 0)
             }
 
@@ -285,7 +285,7 @@ public struct HiveDeckChatView: View {
                         ForEach(vm.chatMessages) { msg in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text(msg.role.rawValue)
+                                    Text(p.displayLabel(msg.role.rawValue))
                                         .font(.system(size: 9, weight: .bold, design: p.mono))
                                         .foregroundStyle(msg.role == .user ? p.blue : p.green)
                                     Spacer()

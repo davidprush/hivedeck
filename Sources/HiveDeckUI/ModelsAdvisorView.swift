@@ -96,7 +96,7 @@ public struct ModelsAdvisorView: View {
             // Verified MLX Prompt Runner & Parity Gate (Unclipped with >= 28 px bottom clearance)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("VERIFIED MLX PROMPT · OUT-OF-PROCESS WORKER")
+                    Text(p.label("VERIFIED MLX PROMPT · OUT-OF-PROCESS WORKER"))
                         .font(.system(size: 10, weight: .bold, design: p.mono))
                         .foregroundStyle(p.textMuted)
                     Spacer()
@@ -171,7 +171,7 @@ public struct ModelsAdvisorView: View {
                 if let res = vm.lastInferenceResult {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 12) {
-                            Text(res.usedRealMLX ? "LIVE MLX WORKER" : "STUB WORKER")
+                            Text(p.label(res.usedRealMLX ? "LIVE MLX WORKER" : "STUB WORKER"))
                                 .font(.system(size: 9.5, weight: .bold, design: p.mono))
                                 .foregroundStyle(p.green)
                             Text(String(format: "Prefill %.1f tok/s · Decode %.1f tok/s · TTFT %.0f ms · %d-bit KV · Draft d%d", res.prefillTokPerSec, res.decodeTokPerSec, res.ttftMs, res.kvBitsUsed, res.draftDepthUsed))
@@ -191,7 +191,7 @@ public struct ModelsAdvisorView: View {
 
                 if let parity = vm.lastParityResult {
                     HStack(spacing: 8) {
-                        Text(parity.passed ? "PARITY PASS" : "PARITY FAIL")
+                        Text(p.label(parity.passed ? "PARITY PASS" : "PARITY FAIL"))
                             .font(.system(size: 10, weight: .bold, design: p.mono))
                             .foregroundStyle(parity.passed ? p.green : p.red)
                         Text(parity.summary)
@@ -235,7 +235,7 @@ public struct ModelsAdvisorView: View {
         let fraction = min(1.0, activeWiredGB / max(hw.safeSingleMacGPUBudgetGB, 1.0))
         return VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("SINGLE-MAC LIVE BUDGET (THIS NODE)")
+                Text(p.label("SINGLE-MAC LIVE BUDGET (THIS NODE)"))
                     .font(.system(size: 9.5, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textMuted)
                 Spacer()

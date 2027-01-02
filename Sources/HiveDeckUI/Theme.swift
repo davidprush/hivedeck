@@ -111,18 +111,84 @@ public struct HiveDeckPalette: Sendable {
     /// HUD chrome labels stay uppercase; the native looks show the same words in sentence case.
     public func label(_ text: String) -> String {
         guard isNative else { return text }
-        let fixed = [
-            "MLX": "MLX", "GPU": "GPU", "KV": "KV", "TLS": "TLS", "TB": "TB", "HUDS": "HUDs", "METAL": "Metal",
-            "METAL/IOKIT": "Metal/IOKit", "IOKIT": "IOKit", "MACH": "Mach", "WI-FI": "Wi-Fi", "MAC": "Mac", "MACS": "Macs",
-            "OWNER": "Owner", "DOCTOR": "Doctor", "WITNESS": "Witness", "API": "API", "MCP": "MCP", "VRAM": "VRAM",
-            "RDMA": "RDMA", "CLI": "CLI", "HTTP": "HTTP", "TCP": "TCP", "RTT": "RTT", "GB": "GB", "TOK/S": "tok/s",
-            "CPU": "CPU", "HIVEDECK": "HiveDeck", "NEURALSPLICE-INSPIRED": "NeuralSplice-inspired", "RUN_CMD": "run_cmd"
+        return Self.sentenceCaseLabel(text)
+    }
+
+    private static let preservedLabelTerms: [String: String] = {
+        var terms: [String: String] = [
+            "HUDS": "HUDs", "METAL": "Metal", "METAL/IOKIT": "Metal/IOKit", "IOKIT": "IOKit", "MACH": "Mach",
+            "WI-FI": "Wi-Fi", "MAC": "Mac", "MACS": "Macs", "OWNER": "Owner", "DOCTOR": "Doctor",
+            "WITNESS": "Witness", "TOK/S": "tok/s", "HIVEDECK": "HiveDeck",
+            "NEURALSPLICE-INSPIRED": "NeuralSplice-inspired", "RUN_CMD": "run_cmd",
+            "TAILSCALE": "Tailscale", "OPENAI": "OpenAI", "SEARXNG": "SearXNG", "HUGGING FACE": "Hugging Face", "DEC": "Dec"
         ]
-        return text.split(separator: " ", omittingEmptySubsequences: false).enumerated().map { index, word in
-            let s = String(word)
-            if let kept = fixed[s.uppercased()] { return kept }
-            return index == 0 ? s.capitalized : s.lowercased()
-        }.joined(separator: " ")
+        for acronym in [
+            "MLX", "GPU", "GPUS", "CPU", "CPUS", "KV", "TLS", "TB", "TB4", "TB5", "API", "APIS", "MCP",
+            "VRAM", "RAM", "RDMA", "CLI", "HTTP", "HTTPS", "TCP", "UDP", "RTT", "GB", "MB", "KB",
+            "HF", "HUD", "IP", "LAN", "SSH", "ID", "IDS", "URL", "JSON", "RPC", "TTFT", "MIT",
+            "HTML", "RAG", "MOE", "SHA", "SSL", "DNS", "SSD", "AI", "LLM", "TS", "IO", "SSE",
+            "MXFP4", "JACCL", "ANE", "SDK", "UI", "OS", "USB", "FPS", "GGUF"
+        ] {
+            terms[acronym] = acronym
+        }
+        terms["GPUS"] = "GPUs"
+        terms["CPUS"] = "CPUs"
+        terms["APIS"] = "APIs"
+        terms["MOE"] = "MoE"
+        return terms
+    }()
+
+    private static let labelTermPattern: NSRegularExpression = {
+        let keys = preservedLabelTerms.keys.sorted {
+            $0.count == $1.count ? $0 < $1 : $0.count > $1.count
+        }
+        let alternatives = keys.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        // Match terms surrounded by punctuation or hyphens, without changing parts of ordinary words.
+        let pattern = "(?i)(?<![A-Za-z_])(?:" + alternatives + ")(?![A-Za-z_])|[0-9]+[bB](?![A-Za-z])"
+        return try! NSRegularExpression(pattern: pattern)
+    }()
+
+    static func sentenceCaseLabel(_ text: String) -> String {
+        let ns = text as NSString
+        let matches = labelTermPattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        var result = ""
+        var cursor = 0
+
+        func appendPlain(_ plain: String) {
+            guard !plain.isEmpty else { return }
+            var part = plain.lowercased()
+            if result.isEmpty {
+                // Capitalize the first letter of the first word only.
+                let firstEnd = part.firstIndex(of: " ") ?? part.endIndex
+                let first = String(part[..<firstEnd])
+                if let letter = first.firstIndex(where: { $0.isLetter }) {
+                    let next = first.index(after: letter)
+                    let capped = String(first[..<letter]) + first[letter].uppercased() + String(first[next...])
+                    part = capped + String(part[firstEnd...])
+                }
+            }
+            result += part
+        }
+
+        for match in matches {
+            let range = match.range
+            appendPlain(ns.substring(with: NSRange(location: cursor, length: range.location - cursor)))
+            let token = ns.substring(with: range)
+            if let kept = preservedLabelTerms[token.uppercased()] {
+                result += kept
+            } else {
+                result += token.uppercased() // Model parameter counts, such as 4B and 70B.
+            }
+            cursor = range.location + range.length
+        }
+        appendPlain(ns.substring(from: cursor))
+        return result
+    }
+
+    /// Display-only conversion for dynamic values; already mixed-case names and identifiers stay intact.
+    public func displayLabel(_ text: String) -> String {
+        guard isNative, text.rangeOfCharacter(from: .letters) != nil, text == text.uppercased() else { return text }
+        return label(text)
     }
 
     public static func forLook(_ look: HiveDeckLook) -> HiveDeckPalette {

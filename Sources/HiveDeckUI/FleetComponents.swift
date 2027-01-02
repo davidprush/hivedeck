@@ -851,7 +851,7 @@ public struct CompositorMetricsCard: View {
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize()
                     Button(action: onRunParity) {
-                        Text(isBusy ? "…" : metrics.parityStatus.rawValue)
+                        Text(isBusy ? "…" : palette.displayLabel(metrics.parityStatus.rawValue))
                             .font(.system(size: 10.5, weight: .bold, design: palette.mono))
                             .foregroundStyle(
                                 metrics.parityStatus == .pass ? palette.green :
@@ -923,7 +923,7 @@ public struct CompositorMetricsCard: View {
                 }
                 Spacer()
                 Button(action: onRunParity) {
-                    Text(isBusy ? "…" : metrics.parityStatus.rawValue)
+                    Text(isBusy ? "…" : palette.displayLabel(metrics.parityStatus.rawValue))
                         .font(.system(size: 12, weight: .bold, design: palette.mono))
                         .foregroundStyle(
                             metrics.parityStatus == .pass ? palette.green :
@@ -1101,7 +1101,7 @@ public struct TopologyCanvasCard: View {
                                     .multilineTextAlignment(tight ? .center : .leading)
                                 let role = tight ? node.computeRole.compactLabel : node.computeRole.rawValue
                                 let resStr = (tight && nodes.count > 4) || dense ? "" : node.resilience.activeRoles.map(\.rawValue).joined(separator: " · ")
-                                Text(node.isOffline ? "OFFLINE · \(node.lastSeenSummary)" : (resStr.isEmpty ? role : "\(role) · \(resStr)"))
+                                Text(node.isOffline ? "\(palette.label("OFFLINE")) · \(node.lastSeenSummary)" : (resStr.isEmpty ? role : "\(role) · \(resStr)"))
                                     .font(.system(size: 8.5, design: palette.mono))
                                     .foregroundStyle(palette.textMuted)
                                     .lineLimit(dense ? 1 : (tight ? 2 : 1))
@@ -1246,9 +1246,16 @@ public struct LiveSelfHealFeedCard: View {
         .overlay(RoundedRectangle(cornerRadius: palette.panelRadius).stroke(palette.border, lineWidth: palette.hairline))
     }
 
+    private func displayEventMessage(_ message: String) -> String {
+        guard palette.isNative else { return message }
+        return message
+            .replacingOccurrences(of: "Parity Gate PASS", with: "Parity gate pass")
+            .replacingOccurrences(of: "Parity Gate FAIL", with: "Parity gate fail")
+    }
+
     private func eventRow(_ entry: SwarmFeedEntry) -> some View {
         HStack(alignment: .top, spacing: 5) {
-            Text(entry.roleTag)
+            Text(palette.displayLabel(entry.roleTag))
                 .font(.system(size: 8, weight: .bold, design: palette.mono))
                 .foregroundStyle(tagColor(for: entry))
                 .padding(.horizontal, 4)
@@ -1257,7 +1264,7 @@ public struct LiveSelfHealFeedCard: View {
             if tight {
                 fittedMessage(entry)
             } else {
-                Text(entry.message)
+                Text(displayEventMessage(entry.message))
                     .font(.system(size: 9.5, design: palette.mono))
                     .foregroundStyle(entry.isAlert ? palette.amber : palette.textSecondary)
                     .lineLimit(compact ? 1 : 2)
@@ -1270,9 +1277,9 @@ public struct LiveSelfHealFeedCard: View {
     private func fittedMessage(_ entry: SwarmFeedEntry) -> some View {
         ViewThatFits(in: .horizontal) {
             ForEach([9.5, 9, 8.5], id: \.self) { size in
-                Text(entry.message).font(.system(size: size)).lineLimit(1)
+                Text(displayEventMessage(entry.message)).font(.system(size: size)).lineLimit(1)
             }
-            Text(entry.message).font(.system(size: 9)).fixedSize(horizontal: false, vertical: true)
+            Text(displayEventMessage(entry.message)).font(.system(size: 9)).fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(entry.isAlert ? palette.amber : palette.textSecondary)
     }

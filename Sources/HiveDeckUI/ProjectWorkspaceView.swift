@@ -54,7 +54,7 @@ public struct ProjectWorkspaceView: View {
                         Button {
                             vm.setWorkspaceAccessMode(mode)
                         } label: {
-                            Text(mode.rawValue)
+                            Text(p.displayLabel(mode.rawValue))
                                 .font(.system(size: 9.5, weight: active ? .bold : .medium, design: p.mono))
                                 .foregroundStyle(active ? .white : p.textSecondary)
                                 .padding(.horizontal, 7)
@@ -241,7 +241,7 @@ public struct ProjectWorkspaceView: View {
                 Text(patch.relativePath)
                     .font(.system(size: 11, weight: .bold, design: p.mono))
                     .foregroundStyle(p.textPrimary)
-                Text(patch.status.rawValue)
+                Text(p.displayLabel(patch.status.rawValue))
                     .font(.system(size: 9, weight: .bold, design: p.mono))
                     .foregroundStyle(statusColor)
                     .padding(.horizontal, 6)
@@ -321,7 +321,7 @@ public struct ProjectWorkspaceView: View {
                     .foregroundStyle(p.textPrimary)
                     .lineLimit(1)
                 Spacer()
-                Text(cmd.status.rawValue)
+                Text(p.displayLabel(cmd.status.rawValue))
                     .font(.system(size: 9, weight: .bold, design: p.mono))
                     .foregroundStyle(statusColor)
                     .padding(.horizontal, 6)
