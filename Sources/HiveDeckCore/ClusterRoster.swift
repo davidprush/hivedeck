@@ -20,6 +20,7 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
     public var lastSeen: Date
     public var telemetry: NodeTelemetrySnapshot
     public var footnote: String
+    public var localModelsEnabled: Bool
 
     public init(
         nodeID: String,
@@ -38,7 +39,8 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
         publicKeyBase64: String = "",
         lastSeen: Date = Date(),
         telemetry: NodeTelemetrySnapshot = NodeTelemetrySnapshot(),
-        footnote: String = ""
+        footnote: String = "",
+        localModelsEnabled: Bool = true
     ) {
         self.nodeID = nodeID
         self.displayName = displayName
@@ -57,6 +59,36 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
         self.lastSeen = lastSeen
         self.telemetry = telemetry
         self.footnote = footnote
+        self.localModelsEnabled = localModelsEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case nodeID, displayName, chipName, memoryTotalGB, hostAddress, port
+        case linkType, linkRTTMs, linkGoodputGbps, computeRole, resilience
+        case lifecycleState, tlsFingerprint, publicKeyBase64, lastSeen
+        case telemetry, footnote, localModelsEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nodeID = try c.decode(String.self, forKey: .nodeID)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        chipName = try c.decode(String.self, forKey: .chipName)
+        memoryTotalGB = try c.decode(Double.self, forKey: .memoryTotalGB)
+        hostAddress = try c.decode(String.self, forKey: .hostAddress)
+        port = try c.decode(UInt16.self, forKey: .port)
+        linkType = try c.decode(LinkType.self, forKey: .linkType)
+        linkRTTMs = try c.decode(Double.self, forKey: .linkRTTMs)
+        linkGoodputGbps = try c.decode(Double.self, forKey: .linkGoodputGbps)
+        computeRole = try c.decode(ComputeRole.self, forKey: .computeRole)
+        resilience = try c.decode(ResilienceFlags.self, forKey: .resilience)
+        lifecycleState = try c.decode(NodeLifecycleState.self, forKey: .lifecycleState)
+        tlsFingerprint = try c.decode(String.self, forKey: .tlsFingerprint)
+        publicKeyBase64 = try c.decode(String.self, forKey: .publicKeyBase64)
+        lastSeen = try c.decode(Date.self, forKey: .lastSeen)
+        telemetry = try c.decode(NodeTelemetrySnapshot.self, forKey: .telemetry)
+        footnote = try c.decode(String.self, forKey: .footnote)
+        localModelsEnabled = try c.decodeIfPresent(Bool.self, forKey: .localModelsEnabled) ?? true
     }
 
     public init(from node: SwarmNode, publicKeyBase64: String = "") {
@@ -77,6 +109,7 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
         self.lastSeen = node.lastSeen
         self.telemetry = node.telemetry
         self.footnote = node.footnote
+        self.localModelsEnabled = node.localModelsEnabled
     }
 
     public func toSwarmNode(localNodeID: String) -> SwarmNode {
@@ -100,7 +133,8 @@ public struct ClusterRosterMember: Codable, Equatable, Sendable, Identifiable {
             telemetry: telemetry,
             footnote: isLocal
                 ? "this Mac · runs HiveDeck"
-                : ((footnote.isEmpty || footnote.lowercased().contains("this mac")) ? "paired · TLS pinned" : footnote)
+                : ((footnote.isEmpty || footnote.lowercased().contains("this mac")) ? "paired · TLS pinned" : footnote),
+            localModelsEnabled: localModelsEnabled
         )
     }
 }
@@ -193,6 +227,10 @@ public extension SwarmPlan {
                     }
                 }
                 if let prev = existingByID[node.id] {
+                    // Local Mac's own localModelsEnabled capability flag is always authoritative.
+                    if node.isLocal {
+                        node.localModelsEnabled = prev.localModelsEnabled
+                    }
                     // Reachability is determined by local probes/traffic; never regress a live active peer to OFFLINE from another peer's stale snapshot.
                     if !node.isLocal && prev.lifecycleState == .active && node.lifecycleState == .offline {
                         node.lifecycleState = .active

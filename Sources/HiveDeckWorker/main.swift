@@ -60,11 +60,15 @@ private struct UncheckedBox<T>: @unchecked Sendable {
     init(_ value: T) { self.value = value }
 }
 
+private let emitLock = NSLock()
+
 private func emit(_ event: WorkerEvent) {
     guard let data = try? JSONEncoder().encode(event) else { return }
     var framed = data
     framed.append(0x0A)
-    FileHandle.standardOutput.write(framed)
+    emitLock.withLock {
+        FileHandle.standardOutput.write(framed)
+    }
 }
 
 private func resolveKVDecision(payload: WorkerRunPayload, descriptor: MLXModelDescriptor) -> KVQuantizationDecision {
@@ -583,38 +587,49 @@ let stubStallMs: Int = {
 let state = WorkerState()
 emit(.ready(stubMode: stubMode))
 
-let decoder = JSONDecoder()
-let stdin = FileHandle.standardInput
-var buffer = Data()
+// Read stdin on a dedicated background queue so com.apple.main-thread remains free
+// to pump MainActor / DispatchQueue.main (required by MLXHuggingFace's @MainActor
+// progressHandler inside #huggingFaceLoadModelContainer).
+DispatchQueue(label: "com.hivedeck.worker.stdin", qos: .userInitiated).async {
+    let decoder = JSONDecoder()
+    let stdin = FileHandle.standardInput
+    var buffer = Data()
 
-while true {
-    let chunk = stdin.availableData
-    if chunk.isEmpty { break }
-    buffer.append(chunk)
-    while let nl = buffer.firstIndex(of: 0x0A) {
-        let line = buffer.subdata(in: buffer.startIndex..<nl)
-        buffer.removeSubrange(buffer.startIndex...nl)
-        guard !line.isEmpty, let cmd = try? decoder.decode(WorkerCommand.self, from: line) else { continue }
-        switch cmd {
-        case .ping:
-            emit(.pong)
-        case .cancel(let reqID):
-            state.markCancelled(reqID)
-        case .evictCache:
-            state.evictModel()
-        case .shutdown:
-            state.evictModel()
-            exit(0)
-        case .run(let payload):
-            if stubMode {
-                DispatchQueue.global(qos: .userInitiated).async {
-                    runStub(payload: payload, stallMs: stubStallMs, state: state)
-                }
-            } else {
-                Task.detached(priority: .userInitiated) {
-                    await runRealMLX(payload: payload, state: state)
+    while true {
+        let chunk = stdin.availableData
+        if chunk.isEmpty { break }
+        buffer.append(chunk)
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer.subdata(in: buffer.startIndex..<nl)
+            buffer.removeSubrange(buffer.startIndex...nl)
+            guard !line.isEmpty, let cmd = try? decoder.decode(WorkerCommand.self, from: line) else { continue }
+            switch cmd {
+            case .ping:
+                emit(.pong)
+            case .cancel(let reqID):
+                state.markCancelled(reqID)
+            case .evictCache:
+                state.evictModel()
+            case .shutdown:
+                state.evictModel()
+                exit(0)
+            case .run(let payload):
+                if stubMode {
+                    Task.detached(priority: .userInitiated) {
+                        // Exercise MainActor on every stub run so tests prove the main
+                        // executor is never blocked by stdin I/O.
+                        await MainActor.run { }
+                        runStub(payload: payload, stallMs: stubStallMs, state: state)
+                    }
+                } else {
+                    Task.detached(priority: .userInitiated) {
+                        await runRealMLX(payload: payload, state: state)
+                    }
                 }
             }
         }
     }
+    exit(0)
 }
+
+dispatchMain()

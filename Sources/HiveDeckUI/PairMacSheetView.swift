@@ -223,7 +223,7 @@ public struct PairMacSheetView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(p.textMuted)
                 Spacer()
-                Button("Rotate Code") {
+                Button("Rotate code") {
                     vm.regeneratePairingCode()
                 }
                 .buttonStyle(SuitePush(compact: true))

@@ -97,7 +97,7 @@ public final class HiveDeckMenuBar: NSObject, NSMenuItemValidation {
                 vm.pairSheetStep = .find
                 vm.showPairingSheet = true
             },
-            actionItem("Toggle Chat Drawer", "d") {
+            actionItem("Toggle chat drawer", "d") {
                 vm.isChatDrawerOpen.toggle()
             },
             actionItem("Pop Out Chat Window", "d", [.command, .shift]) {

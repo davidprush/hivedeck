@@ -31,6 +31,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
     public var wasStandby: Bool
     /// Other known paths (hosts) on which this peer was previously reached or advertised (link fallback).
     public var alternateHosts: [String]?
+    public var localModelsEnabled: Bool?
 
     public init(
         id: String,
@@ -50,7 +51,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         lastSeen: Date,
         footnote: String,
         wasStandby: Bool,
-        alternateHosts: [String]? = nil
+        alternateHosts: [String]? = nil,
+        localModelsEnabled: Bool? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -70,6 +72,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.footnote = footnote
         self.wasStandby = wasStandby
         self.alternateHosts = alternateHosts
+        self.localModelsEnabled = localModelsEnabled
     }
 
     public init(node: SwarmNode, publicKeyBase64: String, clusterPSK: String, alternateHosts: [String]? = nil) {
@@ -91,6 +94,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.footnote = node.footnote
         self.wasStandby = node.lifecycleState == .standby || node.lifecycleState == .paired || node.computeRole == .standby
         self.alternateHosts = alternateHosts
+        self.localModelsEnabled = node.localModelsEnabled
     }
 
     /// Reconstructs a persisted remote peer as OFFLINE on launch until the background reconnect probe confirms liveness.
@@ -121,7 +125,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
                 prefillTokPerSec: 0,
                 thermal: .nominal
             ),
-            footnote: footnote.isEmpty ? "saved peer · reconnecting" : footnote
+            footnote: footnote.isEmpty ? "saved peer · reconnecting" : footnote,
+            localModelsEnabled: localModelsEnabled ?? true
         )
     }
 }
@@ -136,6 +141,7 @@ public struct PersistedFleetRecord: Codable, Equatable, Sendable {
     public var distributionMode: MLXDistributionMode
     public var localComputeRole: ComputeRole?
     public var localResilience: ResilienceFlags?
+    public var localModelsEnabled: Bool?
     public var peers: [PersistedPeerRecord]
     public var savedAt: Date
 
@@ -149,6 +155,7 @@ public struct PersistedFleetRecord: Codable, Equatable, Sendable {
         distributionMode: MLXDistributionMode,
         localComputeRole: ComputeRole? = nil,
         localResilience: ResilienceFlags? = nil,
+        localModelsEnabled: Bool? = nil,
         peers: [PersistedPeerRecord],
         savedAt: Date = Date()
     ) {
@@ -161,6 +168,7 @@ public struct PersistedFleetRecord: Codable, Equatable, Sendable {
         self.distributionMode = distributionMode
         self.localComputeRole = localComputeRole
         self.localResilience = localResilience
+        self.localModelsEnabled = localModelsEnabled
         self.peers = peers
         self.savedAt = savedAt
     }

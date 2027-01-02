@@ -120,7 +120,7 @@ public struct ModelsAdvisorView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "play.fill").font(.system(size: 10))
-                            Text(vm.isRunningInference ? "Running…" : "Run MLX Prompt")
+                            Text(vm.isRunningInference ? "Running…" : "Run MLX prompt")
                         }
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
@@ -585,7 +585,7 @@ public struct ModelFitMatrixView: View {
             ForEach(contextOptions, id: \.self) { ctx in
                 let active = vm.advisorContextTokens == ctx
                 Button("\(ctx / 1024)K") {
-                    vm.advisorContextTokens = ctx
+                    vm.setAdvisorContextTokens(ctx)
                 }
                 .font(.system(size: 9.5, weight: active ? .bold : .medium, design: p.mono))
                 .foregroundStyle(active ? .white : p.textSecondary)
@@ -650,6 +650,17 @@ public struct ModelFitMatrixView: View {
                         .padding(.vertical, 1)
                         .background(p.border.opacity(0.35), in: Capsule())
                 }
+                if !node.isLocal {
+                    Spacer(minLength: 2)
+                    Toggle("", isOn: Binding(
+                        get: { node.localModelsEnabled },
+                        set: { vm.setLocalModelsEnabled($0, for: node.id) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .accessibilityLabel("Allow models on \(node.displayName)")
+                }
             }
             Text("\(node.chipName) · \(Int(node.memoryTotalGB)) GB")
                 .font(.system(size: 9, design: p.mono))
@@ -675,7 +686,8 @@ public struct ModelFitMatrixView: View {
                 }
             }
             HStack(spacing: 5) {
-                Text(String(format: "%.1f GB wt", model.estimatedMemoryGB))
+                let resolvedWeightsGB = model.toFitCatalogSpec().resolvedWeightsGB
+                Text(String(format: resolvedWeightsGB < 1.0 ? "%.2f GB wt" : "%.1f GB wt", resolvedWeightsGB))
                     .font(.system(size: 9, design: p.mono))
                     .foregroundStyle(p.textSecondary)
                 Text("·")
@@ -721,6 +733,11 @@ public struct ModelFitMatrixView: View {
                     .font(.system(size: 8.5, design: p.mono))
                     .foregroundStyle(fit.category == .doesNotFit ? p.textMuted : p.textPrimary)
                     .lineLimit(1)
+                Text(fit.reason)
+                    .font(.system(size: 8))
+                    .foregroundStyle(fit.category == .doesNotFit ? p.red.opacity(0.9) : p.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
                 Text(fit.reason)
                     .font(.system(size: 8.5))

@@ -170,6 +170,18 @@ public final class SwarmViewModel {
 
     // HiveDeck 2.4.0: Model-Fit Advisor & Per-Reply Calibration
     public var advisorContextTokens: Int = 8192
+    /// Explicit user override from the fit-table context picker. When nil, Chat uses each model's own recommendedContextTokens.
+    public var advisorContextOverrideTokens: Int? = nil
+
+    public func setAdvisorContextTokens(_ tokens: Int) {
+        advisorContextTokens = tokens
+        advisorContextOverrideTokens = tokens
+    }
+
+    public func effectiveChatContextTokens(for descriptor: MLXModelDescriptor) -> Int {
+        let requested = advisorContextOverrideTokens ?? descriptor.recommendedContextTokens
+        return min(descriptor.maxContextTokens, requested)
+    }
     public var preferredKVBits: Int? = 4
     public var showModelFitMatrix: Bool = true
     public let speedCalibrationStore: SpeedCalibrationStore
@@ -463,6 +475,9 @@ public final class SwarmViewModel {
                 loadedRevision = max(1, saved.revision)
                 if let savedRes = saved.localResilience {
                     initialNodes[0].resilience = savedRes
+                }
+                if let savedLocalModelsEnabled = saved.localModelsEnabled {
+                    initialNodes[0].localModelsEnabled = savedLocalModelsEnabled
                 }
                 // Local surviving Mac must remain online Coordinator + Owner until peers reconnect
                 initialNodes[0].computeRole = .coordinator
@@ -1219,6 +1234,7 @@ public final class SwarmViewModel {
             distributionMode: plan.distributionMode,
             localComputeRole: localNode?.computeRole,
             localResilience: localNode?.resilience,
+            localModelsEnabled: localNode?.localModelsEnabled,
             peers: remotePeers
         )
         try? persistenceStore.save(record)
@@ -1390,7 +1406,7 @@ public final class SwarmViewModel {
                 }
 
                 let descriptor = self.selectedModelDescriptor
-                let effectiveContextLimit = min(descriptor.maxContextTokens, self.advisorContextTokens)
+                let effectiveContextLimit = self.effectiveChatContextTokens(for: descriptor)
                 let req = InferenceRequest(
                     prompt: effectivePrompt,
                     modelID: activePlan.modelID,
@@ -1442,12 +1458,12 @@ public final class SwarmViewModel {
                     wiredVRAMPercent: res.wiredVRAMPercent,
                     kvCacheMB: res.kvCacheMB,
                     schemaVersion: 1,
-                    queueMs: res.queueMs ?? 0,
-                    loadMs: res.loadMs ?? 0,
+                    queueMs: res.queueMs,
+                    loadMs: res.loadMs,
                     promptTokens: res.promptTokens,
                     contextUsedTokens: contextUsed,
                     contextLimitTokens: contextLimit,
-                    truncatedTokens: res.truncatedTokens ?? 0,
+                    truncatedTokens: res.truncatedTokens,
                     status: res.usedRealMLX ? .completed : .stub,
                     isStubWorker: !res.usedRealMLX
                 )
@@ -1476,10 +1492,10 @@ public final class SwarmViewModel {
                 )
             } catch is CancellationError {
                 self.inferenceErrorMessage = "Inference cancelled."
-                self.finalizeCancelledChatMessage(id: assistantID, citations: [], contextLimit: min(self.selectedModelDescriptor.maxContextTokens, self.advisorContextTokens))
+                self.finalizeCancelledChatMessage(id: assistantID, citations: [], contextLimit: self.effectiveChatContextTokens(for: self.selectedModelDescriptor))
             } catch let err as MLXRuntimeError where err == .cancelled {
                 self.inferenceErrorMessage = "Inference cancelled."
-                self.finalizeCancelledChatMessage(id: assistantID, citations: [], contextLimit: min(self.selectedModelDescriptor.maxContextTokens, self.advisorContextTokens))
+                self.finalizeCancelledChatMessage(id: assistantID, citations: [], contextLimit: self.effectiveChatContextTokens(for: self.selectedModelDescriptor))
             } catch {
                 self.inferenceErrorMessage = error.localizedDescription
             }

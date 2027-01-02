@@ -1,12 +1,18 @@
 import SwiftUI
 import AppKit
 import HiveDeckCore
+import HiveDeckMLX
+import HiveDeckModelFit
 import HiveDeckUI
 
 @MainActor
 final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var desiredSize: NSSize = NSSize(width: 1440, height: 960)
     var snapshotPath: String?
+    var realTurnSnapshotPath: String?
+    var realTurnModelID: String?
+    var realTurnPrompt: String?
+    var realTurnReportPath: String?
     var retina2x: Bool = false
     var vm: SwarmViewModel?
     private var mainWindow: NSWindow?
@@ -72,10 +78,37 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if let idx = args.firstIndex(of: "--snapshot"), idx + 1 < args.count {
             snapPath = args[idx + 1]
         }
+        var realSnapPath: String? = nil
+        if let idx = args.firstIndex(of: "--snapshot-after-real-turn"), idx + 1 < args.count {
+            realSnapPath = args[idx + 1]
+        }
+        var realModel: String? = nil
+        if let idx = args.firstIndex(of: "--real-turn-model"), idx + 1 < args.count {
+            realModel = args[idx + 1]
+        }
+        var realPrompt: String? = nil
+        if let idx = args.firstIndex(of: "--real-turn-prompt"), idx + 1 < args.count {
+            realPrompt = args[idx + 1]
+        }
+        var realReport: String? = nil
+        if let idx = args.firstIndex(of: "--real-turn-report"), idx + 1 < args.count {
+            realReport = args[idx + 1]
+        }
+
+        let isRealTurnMode = (realSnapPath != nil)
+        let isolatedStore: FleetPersistenceStore?
+        if isRealTurnMode {
+            let tmpDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("hivedeck-real-turn-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            isolatedStore = FleetPersistenceStore(storeURL: tmpDir.appendingPathComponent("fleet.json"))
+        } else {
+            isolatedStore = nil
+        }
 
         let model = SwarmViewModel(
-            useFixtureSwarm: useFixture,
-            initialTab: initialTab,
+            useFixtureSwarm: isRealTurnMode ? false : useFixture,
+            initialTab: isRealTurnMode ? .chat : initialTab,
             initialTheme: initialTheme,
             openChatDrawer: openChatDrawer,
             fixtureNodeCount: fixtureNodeCount,
@@ -85,9 +118,16 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             fixtureFallbackLocalViewpoint: fixtureFallbackLocalViewpoint,
             fixtureLongNames: args.contains("--fixture-long-names"),
             fixtureNotice: args.contains("--fixture-notice"),
-            fixtureV2Scenario: v2Scenario,
-            autoStartNetworking: !useFixture
+            fixtureV2Scenario: isRealTurnMode ? nil : v2Scenario,
+            persistenceStore: isolatedStore ?? FleetPersistenceStore(),
+            autoStartNetworking: !useFixture && !isRealTurnMode
         )
+
+        if isRealTurnMode {
+            let chosenModel = realModel ?? "mlx-community/Qwen2.5-0.5B-Instruct-4bit"
+            model.selectModel(MLXModelDescriptor.descriptor(for: chosenModel))
+            model.chatDraft = realPrompt ?? "Explain in two short sentences why Apple Silicon unified memory helps local MLX inference."
+        }
 
         if let idx = args.firstIndex(of: "--sheet"), idx + 1 < args.count {
             switch args[idx + 1].lowercased() {
@@ -111,12 +151,17 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
         desiredSize = NSSize(width: width, height: height)
         snapshotPath = snapPath
+        realTurnSnapshotPath = realSnapPath
+        realTurnModelID = realModel
+        realTurnPrompt = realPrompt
+        realTurnReportPath = realReport
         retina2x = args.contains("--retina-2x")
         vm = model
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if snapshotPath == nil {
+        let headlessSnapshot = (snapshotPath != nil || realTurnSnapshotPath != nil)
+        if !headlessSnapshot {
             appNapToken = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
                 reason: "HiveDeck swarm peer health & telemetry"
@@ -125,9 +170,133 @@ final class HiveDeckAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         NSApp.setActivationPolicy(.regular)
         if let vm {
             vm.followSystemAppearance()
-            if snapshotPath == nil {
+            if !headlessSnapshot {
                 HiveDeckMenuBar.install(on: NSApp, vm: vm)
             }
+        }
+
+        if let realOutPath = realTurnSnapshotPath, let vm {
+            let hosting = NSHostingView(
+                rootView: HiveDeckRootView(vm: vm, inlineSheetsForSnapshot: true)
+                    .frame(width: desiredSize.width, height: desiredSize.height)
+            )
+            hosting.frame = NSRect(origin: .zero, size: desiredSize)
+            let win = NSWindow(
+                contentRect: NSRect(origin: .zero, size: desiredSize),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "HiveDeck"
+            win.titlebarAppearsTransparent = true
+            win.titleVisibility = .hidden
+            win.isOpaque = false
+            win.backgroundColor = .clear
+            win.appearance = NSAppearance(named: vm.palette.isDark ? .darkAqua : .aqua)
+            win.contentView = hosting
+            win.center()
+            win.makeKeyAndOrderFront(nil)
+            hosting.layoutSubtreeIfNeeded()
+            self.mainWindow = win
+
+            let chosenDescriptor = vm.selectedModelDescriptor
+            let localNode = vm.plan.visibleNodes.first(where: { $0.isLocal }) ?? vm.plan.visibleNodes.first
+            let fitBefore = localNode.map { vm.modelFitResult(for: chosenDescriptor, node: $0) }
+
+            vm.sendChatMessage()
+
+            Task { @MainActor in
+                let deadline = Date().addingTimeInterval(120)
+                while Date() < deadline {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    let done = !vm.isRunningInference && vm.chatMessages.contains(where: { $0.role == .assistant && $0.metrics != nil })
+                    if done { break }
+                }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                hosting.layoutSubtreeIfNeeded()
+
+                let bounds = hosting.bounds
+                if self.retina2x {
+                    let pxW = Int(bounds.width * 2)
+                    let pxH = Int(bounds.height * 2)
+                    if let rep = NSBitmapImageRep(
+                        bitmapDataPlanes: nil,
+                        pixelsWide: pxW,
+                        pixelsHigh: pxH,
+                        bitsPerSample: 8,
+                        samplesPerPixel: 4,
+                        hasAlpha: true,
+                        isPlanar: false,
+                        colorSpaceName: .deviceRGB,
+                        bytesPerRow: 0,
+                        bitsPerPixel: 0
+                    ) {
+                        rep.size = bounds.size
+                        hosting.cacheDisplay(in: bounds, to: rep)
+                        if let png = rep.representation(using: .png, properties: [:]) {
+                            try? png.write(to: URL(fileURLWithPath: realOutPath))
+                        }
+                    }
+                } else if let rep = hosting.bitmapImageRepForCachingDisplay(in: bounds) {
+                    hosting.cacheDisplay(in: bounds, to: rep)
+                    if let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: realOutPath))
+                    }
+                }
+
+                let execPath = vm.mlxEngine.lastExecutionPath?.rawValue ?? "unknown"
+                let fallbackReason = vm.mlxEngine.lastWorkerFallbackReason ?? ""
+                let lastAssistant = vm.chatMessages.last(where: { $0.role == .assistant })
+                let m = lastAssistant?.metrics
+                fputs("[HiveDeck] Real turn finished via path=\(execPath) fallback=\(fallbackReason)\n", stderr)
+
+                if let reportPath = self.realTurnReportPath {
+                    var payload: [String: Any] = [
+                        "modelID": chosenDescriptor.modelID,
+                        "executionPath": execPath,
+                        "workerAvailable": vm.mlxEngine.workerClient.isWorkerAvailable,
+                        "fallbackReason": fallbackReason,
+                        "replyText": lastAssistant?.content ?? "",
+                        "statusBanner": vm.statusBanner
+                    ]
+                    if let fit = fitBefore {
+                        payload["appPrediction"] = [
+                            "category": fit.category.displayLabel,
+                            "estimatedPeakMemoryGB": fit.estimatedPeakMemoryGB,
+                            "usableBudgetGB": fit.usableBudgetGB,
+                            "weightsGB": fit.weightsGB,
+                            "kvCacheGB": fit.kvCacheGB,
+                            "speedRange": fit.speedEstimate?.formattedRange ?? "—",
+                            "speedSource": fit.speedEstimate?.sourceLabel ?? "—",
+                            "reason": fit.reason
+                        ]
+                    }
+                    if let m {
+                        payload["metrics"] = [
+                            "decodeTokPerSec": m.decodeTokPerSec,
+                            "ttftMs": m.ttftMs,
+                            "tokensGenerated": m.tokensGenerated,
+                            "promptTokens": m.promptTokens as Any,
+                            "contextUsedTokens": m.contextUsedTokens as Any,
+                            "contextLimitTokens": m.contextLimitTokens as Any,
+                            "queueMs": m.queueMs as Any,
+                            "loadMs": m.loadMs as Any,
+                            "truncatedTokens": m.truncatedTokens as Any,
+                            "formattedTokPerSec": m.formattedTokPerSec,
+                            "formattedTTFT": m.formattedTTFT,
+                            "formattedContextUsage": m.formattedContextUsage,
+                            "deviceName": m.deviceName
+                        ]
+                    }
+                    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+                        try? data.write(to: URL(fileURLWithPath: reportPath))
+                    }
+                }
+
+                vm.stopTimers()
+                NSApp.terminate(nil)
+            }
+            return
         }
 
         if let outPath = snapshotPath, let vm {

@@ -710,12 +710,9 @@ struct ChatReplyMetricsFooter: View {
                     .foregroundStyle(p.textPrimary)
                 detailRow("Decode speed", metrics.formattedTokPerSec, p: p)
                 detailRow("Time to first token", metrics.formattedTTFT, p: p)
-                if let q = metrics.queueMs {
-                    detailRow("Queue time", String(format: "%.0f ms", q), p: p)
-                }
-                if let l = metrics.loadMs {
-                    detailRow("Model load time", String(format: "%.0f ms", l), p: p)
-                }
+                detailRow("Queue time", metrics.queueMs.map { String(format: "%.0f ms", $0) } ?? "—", p: p)
+                detailRow("Model load time", metrics.loadMs.map { String(format: "%.0f ms", $0) } ?? "—", p: p)
+                detailRow("Dropped tokens", metrics.truncatedTokens.map { "\($0)" } ?? "—", p: p)
                 detailRow("Prefill speed", metrics.prefillTokPerSec > 0 ? String(format: "%.0f tok/s", metrics.prefillTokPerSec) : "—", p: p)
                 detailRow("Generated tokens", "\(metrics.tokensGenerated)", p: p)
                 if let pt = metrics.promptTokens {

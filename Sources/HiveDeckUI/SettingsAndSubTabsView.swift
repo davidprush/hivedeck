@@ -154,7 +154,7 @@ public struct PairingCardPanel: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                Button("Rotate Code") {
+                Button("Rotate code") {
                     vm.regeneratePairingCode()
                 }
                 .buttonStyle(SuitePush(compact: compact))
@@ -442,6 +442,7 @@ public struct SettingsTabView: View {
     public static let heading = "SETTINGS · MODELS, PAIRING, WEB RESEARCH, API BRIDGE & APPEARANCE"
     static let headerNote = "Zero system password prompts · pure userland · 100% MIT Swift"
     @Bindable var vm: SwarmViewModel
+    @State private var showAllCompactSettings: Bool = false
 
     public init(vm: SwarmViewModel) {
         self.vm = vm
@@ -459,6 +460,7 @@ public struct SettingsTabView: View {
 
         GeometryReader { geo in
             let layout = SettingsViewportMetrics.compute(size: geo.size)
+            let prioritizeFitTable = layout.compact && !layout.narrowPane && geo.size.height < 680 && vm.showModelFitMatrix && !showAllCompactSettings
             let content = VStack(alignment: .leading, spacing: layout.gap) {
                 SettingsSectionHeader(
                     title: Self.heading,
@@ -521,8 +523,29 @@ public struct SettingsTabView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
 
-                // BAND 2: Middle Settings Row
-                if layout.narrowPane {
+                // BAND 2: Middle Settings Row (collapses into a compact strip on short 780x560 viewports so the fit table gets priority height)
+                if prioritizeFitTable {
+                    HStack(spacing: 8) {
+                        Text("Web research, local API bridge & appearance")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(p.textSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("Expand settings") {
+                            showAllCompactSettings = true
+                        }
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(p.blue)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(p.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(SuiteBacking(.panel).clipShape(RoundedRectangle(cornerRadius: p.panelRadius)))
+                    .overlay(RoundedRectangle(cornerRadius: p.panelRadius).stroke(p.border, lineWidth: p.hairline))
+                } else if layout.narrowPane {
                     VStack(alignment: .leading, spacing: layout.gap) {
                         webSearchCard(p: p, layout: layout)
                         localAPIBridgeCard(p: p, layout: layout)
@@ -530,6 +553,17 @@ public struct SettingsTabView: View {
                     }
                 } else if layout.twoColumn {
                     VStack(alignment: .leading, spacing: layout.gap) {
+                        if showAllCompactSettings && geo.size.height < 680 {
+                            HStack {
+                                Spacer()
+                                Button("Compact for fit table") {
+                                    showAllCompactSettings = false
+                                }
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(p.blue)
+                                .buttonStyle(.plain)
+                            }
+                        }
                         HStack(alignment: .top, spacing: layout.gap) {
                             webSearchCard(p: p, layout: layout)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -570,13 +604,23 @@ public struct SettingsTabView: View {
                     }
                 } else {
                     HStack(alignment: .top, spacing: layout.gap) {
-                        PairingCardPanel(vm: vm, compact: layout.compact, internalPeerScroll: true, masksCode: true)
-                            .frame(width: layout.pairingColumnWidth)
-                            .frame(maxHeight: .infinity)
-                            .clipped()
+                        Group {
+                            if prioritizeFitTable {
+                                ScrollView(.vertical, showsIndicators: true) {
+                                    PairingCardPanel(vm: vm, compact: true, internalPeerScroll: false, masksCode: true)
+                                }
+                            } else {
+                                PairingCardPanel(vm: vm, compact: layout.compact, internalPeerScroll: true, masksCode: true)
+                            }
+                        }
+                        .frame(width: layout.pairingColumnWidth)
+                        .frame(maxHeight: .infinity)
+                        .clipped()
 
                         VStack(alignment: .leading, spacing: layout.gap) {
-                            verifiedMLXPromptCard(p: p, selectedAssess: selectedAssess, layout: layout)
+                            if !prioritizeFitTable {
+                                verifiedMLXPromptCard(p: p, selectedAssess: selectedAssess, layout: layout)
+                            }
 
                             modelCatalogCard(
                                 p: p,
@@ -918,7 +962,7 @@ public struct SettingsTabView: View {
             }
 
             SuiteSwitch(
-                "Enable OpenAI-Compatible Local API",
+                "Enable OpenAI-compatible local API",
                 "Loopback 127.0.0.1:11435/v1 (GET /v1/models, POST /v1/chat/completions)",
                 divider: true,
                 compact: layout.compact,
@@ -1018,7 +1062,7 @@ public struct SettingsTabView: View {
                 Button {
                     vm.resetLocalFleet()
                 } label: {
-                    Text("Reset Local Fleet")
+                    Text("Reset local fleet")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(p.red)
                         .lineLimit(1)
@@ -1067,7 +1111,7 @@ public struct SettingsTabView: View {
             Button {
                 vm.resetLocalFleet()
             } label: {
-                Text("Reset Local Fleet")
+                Text("Reset local fleet")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(p.red)
                     .padding(.horizontal, 8)
@@ -1115,7 +1159,7 @@ public struct SettingsTabView: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "play.fill").font(.system(size: 9))
-                        Text(vm.isRunningInference ? "Running…" : "Run MLX Prompt")
+                        Text(vm.isRunningInference ? "Running…" : "Run MLX prompt")
                     }
                     .font(.system(size: layout.compact ? 10.5 : 11.5, weight: .semibold))
                     .foregroundStyle(.white)

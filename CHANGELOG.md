@@ -2,6 +2,16 @@
 
 All notable changes to HiveDeck are documented in this file.
 
+## [2.5.0] - 2027-01-02 (Build 226)
+### Fixed
+- **Isolated HiveDeckWorker real-model hang (root cause):** Moved the worker's stdin IPC read loop off com.apple.main-thread onto a dedicated background queue and ran dispatchMain() on the main thread, preventing MainActor deadlock during #huggingFaceLoadModelContainer's @MainActor progress handler. Added thread-safe emitLock framing, configurable first-token and overall worker watchdogs with clean SIGKILL + in-process fallback, and ../MacOS/HiveDeckWorker path resolution for bundled HiveDeckPeerCLI.
+- **Per-Mac localModelsEnabled persistence & roster authority:** Persisted localModelsEnabled for both the local Mac (PersistedFleetRecord) and paired Macs (PersistedPeerRecord), preserved it in ClusterRosterMember, and made the local Mac's own flag authoritative during SwarmPlan.merging(roster:localNodeID:forceAdopt:).
+- **Runtime exclusion of disabled paired Macs:** Added SwarmPlan.modelEligibleNodes and updated MLXRuntimeEngine pooled budget, prefix-cache routing, coordinator selection, sharding, and speculative draft checks to skip any Mac with localModelsEnabled == false; added per-paired-Mac switches in fit-table column headers.
+- **Unmeasured reply metrics:** Preserved nil for unmeasured queueMs, loadMs, and truncatedTokens instead of storing 0, rendering "—" in the reply metrics details popover.
+- **Per-model default Chat context:** Restored each model's recommendedContextTokens (including 16K for the three 16K catalog models) as Chat's default when no explicit advisor context override is set.
+- **Uncatalogued & 0.5B model metadata:** Added mlx-community/Qwen2.5-0.5B-Instruct-4bit to the catalog and added on-disk Hugging Face cache inspection (safetensors + config.json) for uncatalogued models so app-displayed fit and speed predictions reflect real weight sizes.
+- **Fit cells, narrow 780×560 layout & sentence-case polish:** Displayed fit reasons inline and resolved weight sizes in model rows; collapsed middle Settings cards into an expandable strip on short 780×560 viewports with scrollable Pairing column so the fit table gets priority height without outer scrolling; updated remaining legacy title-case button labels to sentence case; added --snapshot-after-real-turn launch mode for real isolated-worker Chat verification.
+
 ## [2.5.0] - 2027-01-02 (Build 225)
 ### Added
 - Pure, UI-independent `HiveDeckModelFit` Swift module computing unified-memory model fit (`Fits`, `Tight`, `Does not fit`, `Unknown`, `Disabled`) and expected decode speed ranges (`Estimated` or `Based on recent replies`) with deterministic fixture tests.

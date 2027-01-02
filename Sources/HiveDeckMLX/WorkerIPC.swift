@@ -63,22 +63,55 @@ private final class WorkerStderrCapture: @unchecked Sendable {
     }
 }
 
+private final class WorkerStreamWatchdogState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var receivedFirstToken = false
+    private var streamFinished = false
+
+    func markFirstToken() {
+        lock.withLock { receivedFirstToken = true }
+    }
+
+    func hasReceivedFirstToken() -> Bool {
+        lock.withLock { receivedFirstToken }
+    }
+
+    /// Transitions streamFinished from false -> true; returns true if this caller won the transition.
+    func tryFinish() -> Bool {
+        lock.withLock {
+            if streamFinished { return false }
+            streamFinished = true
+            return true
+        }
+    }
+}
+
 /// Manages an isolated out-of-process HiveDeckWorker helper binary over line-delimited JSON IPC.
 /// Guarantees <250 ms cancellation via cooperative cancel followed by immediate SIGKILL if Metal stalls.
 public final class HiveDeckWorkerClient: @unchecked Sendable {
     private let lock = NSLock()
     private let executableURL: URL?
     private let extraArguments: [String]
+    public let firstTokenTimeoutSeconds: TimeInterval
+    public let overallTimeoutSeconds: TimeInterval
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var activeRequestID: String?
     private var activeContinuation: AsyncThrowingStream<InferenceStreamEvent, Error>.Continuation?
     private var cancelRequested = false
+    private var timeoutErrorMessage: String?
 
-    public init(executableURL: URL? = nil, extraArguments: [String] = []) {
+    public init(
+        executableURL: URL? = nil,
+        extraArguments: [String] = [],
+        firstTokenTimeoutSeconds: TimeInterval = 90.0,
+        overallTimeoutSeconds: TimeInterval = 300.0
+    ) {
         _ = Darwin.signal(SIGPIPE, SIG_IGN)
         self.executableURL = executableURL
         self.extraArguments = extraArguments
+        self.firstTokenTimeoutSeconds = firstTokenTimeoutSeconds
+        self.overallTimeoutSeconds = overallTimeoutSeconds
     }
 
     public static func resolveBundledWorkerURL() -> URL? {
@@ -89,10 +122,15 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
         if let execDir = Bundle.main.executableURL?.deletingLastPathComponent() {
             let candidate = execDir.appendingPathComponent("HiveDeckWorker")
             if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
+            let macOSCandidate = execDir.deletingLastPathComponent().appendingPathComponent("MacOS/HiveDeckWorker")
+            if FileManager.default.isExecutableFile(atPath: macOSCandidate.path) { return macOSCandidate }
         }
         if let arg0 = CommandLine.arguments.first {
-            let sibling = URL(fileURLWithPath: arg0).deletingLastPathComponent().appendingPathComponent("HiveDeckWorker")
+            let dir = URL(fileURLWithPath: arg0).deletingLastPathComponent()
+            let sibling = dir.appendingPathComponent("HiveDeckWorker")
             if FileManager.default.isExecutableFile(atPath: sibling.path) { return sibling }
+            let macOSCandidate = dir.deletingLastPathComponent().appendingPathComponent("MacOS/HiveDeckWorker")
+            if FileManager.default.isExecutableFile(atPath: macOSCandidate.path) { return macOSCandidate }
         }
         return nil
     }
@@ -130,10 +168,26 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
                 self.activeRequestID = requestID
                 self.activeContinuation = continuation
                 self.cancelRequested = false
+                self.timeoutErrorMessage = nil
+            }
+
+            let watchdog = WorkerStreamWatchdogState()
+
+            let firstTokenTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+            let overallTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+            let cancelTimers: @Sendable () -> Void = {
+                firstTokenTimer.cancel()
+                overallTimer.cancel()
             }
 
             continuation.onTermination = { [weak self] _ in
-                _ = self?.cancelActive(graceMs: 35)
+                cancelTimers()
+                // Only cancel the worker if this specific request was still active (not already completed normally).
+                guard watchdog.tryFinish() else { return }
+                let stillThisRequest = self?.lock.withLock { self?.activeRequestID == requestID } ?? false
+                if stillThisRequest {
+                    _ = self?.cancelActive(graceMs: 35)
+                }
             }
 
             do {
@@ -150,6 +204,52 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
             }
 
             let stderrCapture = WorkerStderrCapture(stderrPipe)
+
+            let triggerTimeout: @Sendable (String) -> Void = { [weak self] message in
+                let shouldFire = watchdog.tryFinish()
+                guard shouldFire else { return }
+                cancelTimers()
+                self?.lock.withLock {
+                    self?.timeoutErrorMessage = message
+                }
+                if proc.isRunning, proc.processIdentifier > 0 {
+                    _ = Darwin.kill(proc.processIdentifier, SIGKILL)
+                }
+                let contToFinish: AsyncThrowingStream<InferenceStreamEvent, Error>.Continuation? = self?.lock.withLock {
+                    let cont = self?.activeContinuation
+                    self?.activeContinuation = nil
+                    if self?.process === proc {
+                        self?.process = nil
+                        self?.stdinHandle = nil
+                        self?.activeRequestID = nil
+                    }
+                    return cont
+                }
+                contToFinish?.finish(throwing: MLXRuntimeError.executionFailed(message))
+            }
+
+            if self.firstTokenTimeoutSeconds > 0 {
+                firstTokenTimer.schedule(deadline: .now() + self.firstTokenTimeoutSeconds)
+                firstTokenTimer.setEventHandler {
+                    let alreadyGotToken = watchdog.hasReceivedFirstToken()
+                    if !alreadyGotToken {
+                        triggerTimeout(String(format: "HiveDeckWorker timed out waiting for first token after %.1fs", self.firstTokenTimeoutSeconds))
+                    }
+                }
+                firstTokenTimer.resume()
+            } else {
+                firstTokenTimer.cancel()
+            }
+
+            if self.overallTimeoutSeconds > 0 {
+                overallTimer.schedule(deadline: .now() + self.overallTimeoutSeconds)
+                overallTimer.setEventHandler {
+                    triggerTimeout(String(format: "HiveDeckWorker exceeded overall timeout of %.1fs", self.overallTimeoutSeconds))
+                }
+                overallTimer.resume()
+            } else {
+                overallTimer.cancel()
+            }
 
             let payload = WorkerRunPayload(
                 requestID: requestID,
@@ -177,17 +277,25 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
                             case .ready, .pong:
                                 break
                             case .token(_, let text, let telemetry):
+                                watchdog.markFirstToken()
+                                firstTokenTimer.cancel()
                                 continuation.yield(.token(text, telemetry))
                             case .completed(_, let result):
+                                _ = watchdog.tryFinish()
+                                cancelTimers()
                                 continuation.yield(.completed(result))
                                 continuation.finish()
                                 self?.cleanupProcess(proc)
                                 return
                             case .cancelled:
+                                _ = watchdog.tryFinish()
+                                cancelTimers()
                                 continuation.finish(throwing: MLXRuntimeError.cancelled)
                                 self?.cleanupProcess(proc)
                                 return
                             case .error(_, let msg):
+                                _ = watchdog.tryFinish()
+                                cancelTimers()
                                 continuation.finish(throwing: MLXRuntimeError.executionFailed(msg))
                                 self?.cleanupProcess(proc)
                                 return
@@ -196,13 +304,21 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
                     }
                 }
 
-                let wasCancelled = self?.lock.withLock { self?.cancelRequested ?? false } ?? false
-                if wasCancelled {
-                    continuation.finish(throwing: MLXRuntimeError.cancelled)
-                } else {
-                    let errData = stderrCapture.finish()
-                    let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    continuation.finish(throwing: MLXRuntimeError.executionFailed(errStr.isEmpty ? "HiveDeckWorker exited unexpectedly" : errStr))
+                let alreadyHandled = !watchdog.tryFinish()
+                cancelTimers()
+                if !alreadyHandled {
+                    let (wasCancelled, timeoutMsg) = self?.lock.withLock {
+                        (self?.cancelRequested ?? false, self?.timeoutErrorMessage)
+                    } ?? (false, nil)
+                    if let timeoutMsg {
+                        continuation.finish(throwing: MLXRuntimeError.executionFailed(timeoutMsg))
+                    } else if wasCancelled {
+                        continuation.finish(throwing: MLXRuntimeError.cancelled)
+                    } else {
+                        let errData = stderrCapture.finish()
+                        let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        continuation.finish(throwing: MLXRuntimeError.executionFailed(errStr.isEmpty ? "HiveDeckWorker exited unexpectedly" : errStr))
+                    }
                 }
                 self?.cleanupProcess(proc)
             }
@@ -242,15 +358,15 @@ public final class HiveDeckWorkerClient: @unchecked Sendable {
             }
         }
 
-        lock.withLock {
-            if let cont = activeContinuation {
-                activeContinuation = nil
-                cont.finish(throwing: MLXRuntimeError.cancelled)
-            }
+        let contToCancel: AsyncThrowingStream<InferenceStreamEvent, Error>.Continuation? = lock.withLock {
+            let cont = activeContinuation
+            activeContinuation = nil
             process = nil
             stdinHandle = nil
             activeRequestID = nil
+            return cont
         }
+        contToCancel?.finish(throwing: MLXRuntimeError.cancelled)
         return (CFAbsoluteTimeGetCurrent() - start) * 1000.0
     }
 

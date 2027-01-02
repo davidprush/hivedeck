@@ -176,6 +176,21 @@ public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
     public static let curatedCatalog: [MLXModelDescriptor] = [
         // 16 GB+ Macs
         MLXModelDescriptor(
+            modelID: "mlx-community/Qwen2.5-0.5B-Instruct-4bit",
+            displayName: "Qwen2.5 0.5B · 4-bit",
+            quantization: "4-bit",
+            estimatedMemoryGB: 0.27,
+            tier: .compact16GB,
+            tagline: "Ultra-lightweight 0.5B Qwen model for instant local chat & verification",
+            bestFor: "Instant local chat, quick smoke tests & lightweight drafting",
+            roleTag: "Ultra-light",
+            estimatedTokPerSecSingle: "240–337 tok/s",
+            upstreamLicense: "Apache-2.0",
+            recommendedContextTokens: 8192,
+            maxContextTokens: 32768,
+            kvBytesPerTokenFP16: 12288
+        ),
+        MLXModelDescriptor(
             modelID: "mlx-community/Qwen3.5-4B-MLX-4bit",
             displayName: "Qwen3.5 4B · 4-bit",
             quantization: "4-bit",
@@ -349,7 +364,7 @@ public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
     /// Legacy alias retained for source compatibility.
     public static let defaultCatalog: [MLXModelDescriptor] = curatedCatalog
 
-    public static func descriptor(for modelID: String) -> MLXModelDescriptor {
+    public static func descriptor(for modelID: String, huggingFaceCacheRoot: URL? = nil) -> MLXModelDescriptor {
         if let exact = curatedCatalog.first(where: { $0.modelID == modelID }) {
             return exact
         }
@@ -357,6 +372,9 @@ public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
         if modelID == "mlx-community/Qwen3-Coder-Next-4bit",
            let verified = curatedCatalog.first(where: { $0.modelID == "nightmedia/Qwen3-Coder-Next-mxfp4-mlx" }) {
             return verified
+        }
+        if let onDisk = resolveOnDiskDescriptor(for: modelID, huggingFaceCacheRoot: huggingFaceCacheRoot) {
+            return onDisk
         }
         return MLXModelDescriptor(
             modelID: modelID,
@@ -369,6 +387,106 @@ public struct MLXModelDescriptor: Codable, Equatable, Identifiable, Sendable {
             roleTag: "Custom",
             upstreamLicense: "Verify upstream Hugging Face license",
             isCustomLicense: true
+        )
+    }
+
+    /// Inspects an uncatalogued model's cached on-disk safetensors weights and config.json
+    /// under the Hugging Face hub cache so fit & speed predictions reflect real sizes.
+    public static func resolveOnDiskDescriptor(for modelID: String, huggingFaceCacheRoot: URL? = nil) -> MLXModelDescriptor? {
+        let fm = FileManager.default
+        let hubRoot: URL
+        if let explicit = huggingFaceCacheRoot {
+            hubRoot = explicit
+        } else if let hfHome = ProcessInfo.processInfo.environment["HF_HOME"], !hfHome.isEmpty {
+            hubRoot = URL(fileURLWithPath: hfHome, isDirectory: true).appendingPathComponent("hub", isDirectory: true)
+        } else {
+            hubRoot = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+                .appendingPathComponent(".cache/huggingface/hub", isDirectory: true)
+        }
+
+        let cacheFolderName = "models--" + modelID.replacingOccurrences(of: "/", with: "--")
+        let snapshotsDir = hubRoot
+            .appendingPathComponent(cacheFolderName, isDirectory: true)
+            .appendingPathComponent("snapshots", isDirectory: true)
+        guard let snapshots = try? fm.contentsOfDirectory(
+            at: snapshotsDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ), !snapshots.isEmpty else {
+            return nil
+        }
+
+        let snapshotDir = snapshots.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return lDate > rDate
+        }.first ?? snapshots[0]
+
+        guard let files = try? fm.contentsOfDirectory(
+            at: snapshotDir,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+
+        var weightBytes: Int64 = 0
+        for file in files where file.pathExtension == "safetensors" {
+            let resolved = file.resolvingSymlinksInPath()
+            if let attrs = try? fm.attributesOfItem(atPath: resolved.path),
+               let size = attrs[.size] as? NSNumber {
+                weightBytes += size.int64Value
+            }
+        }
+        guard weightBytes > 0 else { return nil }
+
+        let weightsGB = max(0.05, (Double(weightBytes) / 1_073_741_824.0 * 100.0).rounded() / 100.0)
+        var quantLabel = "4-bit"
+        var maxCtx = 32768
+        var kvBytesPerTokenFP16 = 65536.0
+        var isMoE = false
+
+        let configURL = snapshotDir.appendingPathComponent("config.json").resolvingSymlinksInPath()
+        if let data = try? Data(contentsOf: configURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let quant = json["quantization"] as? [String: Any], let bits = quant["bits"] as? Int {
+                quantLabel = "\(bits)-bit"
+            } else if modelID.lowercased().contains("8bit") {
+                quantLabel = "8-bit"
+            }
+            if let maxPos = json["max_position_embeddings"] as? Int, maxPos >= 2048 {
+                maxCtx = maxPos
+            }
+            if let experts = json["num_local_experts"] as? Int, experts > 1 {
+                isMoE = true
+            }
+            let layers = (json["num_hidden_layers"] as? Int) ?? 0
+            let kvHeads = (json["num_key_value_heads"] as? Int) ?? (json["num_attention_heads"] as? Int) ?? 0
+            let hidden = (json["hidden_size"] as? Int) ?? 0
+            let attnHeads = (json["num_attention_heads"] as? Int) ?? 0
+            let headDim = (json["head_dim"] as? Int) ?? (attnHeads > 0 ? hidden / attnHeads : 0)
+            if layers > 0 && kvHeads > 0 && headDim > 0 {
+                kvBytesPerTokenFP16 = Double(layers * kvHeads * headDim * 4)
+            }
+        }
+
+        let tier: ModelAdvisorTier = weightsGB <= 10.0 ? .compact16GB : (weightsGB <= 20.0 ? .sweetSpot24GB : .swarm64GB)
+        let recCtx = min(8192, maxCtx)
+        return MLXModelDescriptor(
+            modelID: modelID,
+            displayName: modelID.split(separator: "/").last.map(String.init) ?? modelID,
+            quantization: quantLabel,
+            estimatedMemoryGB: weightsGB,
+            tier: tier,
+            tagline: "Cached Hugging Face MLX model (sized from on-disk weights)",
+            bestFor: "Custom cached MLX model",
+            roleTag: "Cached",
+            upstreamLicense: "Verify upstream Hugging Face license",
+            isCustomLicense: true,
+            recommendedContextTokens: recCtx,
+            maxContextTokens: maxCtx,
+            isMoE: isMoE,
+            kvBytesPerTokenFP16: kvBytesPerTokenFP16
         )
     }
 }

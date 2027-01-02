@@ -392,12 +392,18 @@ public struct SwarmPlan: Codable, Equatable, Sendable {
         visibleNodes.filter { $0.lifecycleState == .active && $0.computeRole != .standby }
     }
 
+    /// Active nodes whose per-Mac `localModelsEnabled` capability flag is enabled.
+    /// Sharding, speculative drafting, and remote assignment must skip disabled Macs.
+    public var modelEligibleNodes: [SwarmNode] {
+        activeNodes.filter { $0.localModelsEnabled }
+    }
+
     public var standbyNodes: [SwarmNode] {
         visibleNodes.filter { $0.lifecycleState == .standby || $0.lifecycleState == .paired || ($0.lifecycleState != .offline && $0.computeRole == .standby) }
     }
 
     public var shardCount: Int {
-        max(1, visibleNodes.filter { $0.lifecycleState == .active && ($0.computeRole == .coordinator || $0.computeRole == .shardedWorker) }.count)
+        max(1, visibleNodes.filter { $0.lifecycleState == .active && $0.localModelsEnabled && ($0.computeRole == .coordinator || $0.computeRole == .shardedWorker) }.count)
     }
 
     public var totalDecodeTokPerSec: Double {

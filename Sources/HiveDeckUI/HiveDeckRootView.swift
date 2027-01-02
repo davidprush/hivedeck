@@ -298,7 +298,7 @@ public struct HiveDeckRootView: View {
             HStack(spacing: 4) {
                 Image(systemName: vm.isChatDrawerOpen ? "sidebar.right" : "bubble.left.and.bubble.right")
                     .font(.system(size: compact ? 9.5 : 10.5))
-                Text(vm.isChatDrawerOpen ? "Hide Chat" : "Chat Drawer")
+                Text(vm.isChatDrawerOpen ? "Hide chat" : "Chat drawer")
             }
         }
         .buttonStyle(SuitePush(strong: vm.isChatDrawerOpen, compact: compact))

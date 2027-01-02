@@ -75,12 +75,32 @@ public actor NativeModelCache {
 /// 100% standalone native Swift Apple Silicon MLX inference engine (zero Python, zero external venv).
 /// Features pre-flight memory guardrails, bounded 1-model cache, explicit MLX memory limits,
 /// 4-bit QuantizedKVCache default, out-of-process HiveDeckWorker execution, and <250 ms cancel.
+public enum InferenceExecutionPath: String, Codable, Equatable, Sendable {
+    case isolatedWorker = "isolated-worker"
+    case inProcessFallback = "in-process-fallback"
+}
+
 public final class MLXRuntimeEngine: @unchecked Sendable {
     public let prefixCache: PrefixCacheTracker
     public let speculator: AdaptiveSpeculator
     public let modelCache = NativeModelCache()
     public let workerClient: HiveDeckWorkerClient
     private let lock = NSLock()
+    private var _lastExecutionPath: InferenceExecutionPath?
+    private var _lastWorkerFallbackReason: String?
+
+    public var lastExecutionPath: InferenceExecutionPath? {
+        lock.withLock { _lastExecutionPath }
+    }
+
+    public var lastWorkerFallbackReason: String? {
+        lock.withLock { _lastWorkerFallbackReason }
+    }
+
+    /// Returns only active nodes whose per-Mac `localModelsEnabled` flag is true.
+    public static func eligibleComputeNodes(in plan: SwarmPlan) -> [SwarmNode] {
+        plan.modelEligibleNodes
+    }
     private var lastCompositorMetrics: CompositorMetrics = CompositorMetrics()
     private var lastTelemetrySnapshot: InferenceTelemetrySnapshot = InferenceTelemetrySnapshot()
     private var activeTask: Task<Void, Never>?
@@ -151,8 +171,10 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
         onEvent: (@Sendable (InferenceStreamEvent) -> Void)? = nil
     ) async throws -> InferenceResult {
         // 1. Hard pre-flight memory guardrail check before loading weights or generating tokens.
-        let pooledBudget: Double? = plan.activeNodes.count > 1
-            ? plan.activeNodes.reduce(0.0) { $0 + Double($1.memoryTotalGB) * 0.6875 }
+        // Exclude any paired or local Mac whose localModelsEnabled flag is false from pooled budget, sharding, and drafting.
+        let computeNodes = Self.eligibleComputeNodes(in: plan)
+        let pooledBudget: Double? = computeNodes.count > 1
+            ? computeNodes.reduce(0.0) { $0 + Double($1.memoryTotalGB) * 0.6875 }
             : nil
         let hw = profile ?? HardwareMemoryProfile.current(pooledSwarmBudgetGB: pooledBudget)
         let assessment = preflightAssessment(
@@ -215,59 +237,85 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
             throw MLXRuntimeError.memoryBlocked(conservativeBlock)
         }
 
-        let eligibleNodes = plan.activeNodes.map(\.id)
+        let eligibleNodes = computeNodes.map(\.id)
         let prefixMatch = request.enablePrefixReuse
             ? prefixCache.lookupBestMatch(for: request.prompt, eligibleNodeIDs: eligibleNodes.isEmpty ? nil : eligibleNodes)
             : PrefixMatch(nodeID: nil, matchedTokens: 0, totalTokens: prefixCache.tokenize(request.prompt).count)
-        let coordinatorID = plan.activeNodes.first(where: { $0.computeRole == .coordinator })?.id
-            ?? plan.visibleNodes.first?.id
+        let coordinatorID = computeNodes.first(where: { $0.computeRole == .coordinator })?.id
+            ?? computeNodes.first?.id
+            ?? plan.visibleNodes.first(where: { $0.localModelsEnabled })?.id
         let routedNodeID = prefixMatch.nodeID ?? coordinatorID
 
         // 2. Prefer out-of-process HiveDeckWorker when available for full process isolation & <250 ms hard cancel.
+        // If the worker times out or fails before emitting any token (and was not cancelled), kill it and fall back cleanly to in-process.
         if workerClient.isWorkerAvailable {
             var finalResult: InferenceResult?
-            let stream = workerClient.streamInference(
-                request: request,
-                memoryLimitBytes: hw.safeMemoryLimitBytes,
-                cacheLimitBytes: hw.safeCacheLimitBytes
-            )
-            for try await event in stream {
-                try Task.checkCancellation()
-                switch event {
-                case .token(_, let snap):
-                    lock.withLock { lastTelemetrySnapshot = snap }
-                    onEvent?(event)
-                case .telemetry(let snap):
-                    lock.withLock { lastTelemetrySnapshot = snap }
-                    onEvent?(event)
-                case .completed(let res):
-                    finalResult = res
-                    onEvent?(event)
+            var receivedAnyToken = false
+            var workerFailureForFallback: String?
+            do {
+                let stream = workerClient.streamInference(
+                    request: request,
+                    memoryLimitBytes: hw.safeMemoryLimitBytes,
+                    cacheLimitBytes: hw.safeCacheLimitBytes
+                )
+                for try await event in stream {
+                    try Task.checkCancellation()
+                    switch event {
+                    case .token(_, let snap):
+                        receivedAnyToken = true
+                        lock.withLock { lastTelemetrySnapshot = snap }
+                        onEvent?(event)
+                    case .telemetry(let snap):
+                        lock.withLock { lastTelemetrySnapshot = snap }
+                        onEvent?(event)
+                    case .completed(let res):
+                        finalResult = res
+                        onEvent?(event)
+                    }
                 }
-            }
-            guard let workerRes = finalResult else {
+                guard let workerRes = finalResult else {
+                    throw MLXRuntimeError.cancelled
+                }
+                if let routed = routedNodeID, request.enablePrefixReuse {
+                    prefixCache.record(prompt: request.prompt, onNode: routed)
+                }
+                telemetryCollector?.recordInferenceMetrics(
+                    decodeTokPerSec: workerRes.decodeTokPerSec,
+                    prefillTokPerSec: workerRes.prefillTokPerSec,
+                    kvCacheHitRate: max(workerRes.prefixCacheHitRate, prefixMatch.hitRate),
+                    kvPressurePercent: min(95.0, max(8.0, workerRes.wiredVRAMPercent))
+                )
+                lock.withLock {
+                    _lastExecutionPath = .isolatedWorker
+                    _lastWorkerFallbackReason = nil
+                    lastCompositorMetrics.prefixCacheHitRate = max(lastCompositorMetrics.prefixCacheHitRate, max(workerRes.prefixCacheHitRate, prefixMatch.hitRate))
+                    if workerRes.speculativeProposed > 0 {
+                        lastCompositorMetrics.speculativeAcceptRate = workerRes.speculativeAcceptRate
+                    }
+                    lastCompositorMetrics.draftDepth = workerRes.draftDepthUsed
+                }
+                return workerRes
+            } catch let runtimeErr as MLXRuntimeError {
+                if case .cancelled = runtimeErr { throw runtimeErr }
+                if receivedAnyToken { throw runtimeErr }
+                _ = workerClient.cancelActive(graceMs: 25)
+                workerFailureForFallback = runtimeErr.localizedDescription
+            } catch is CancellationError {
+                _ = workerClient.cancelActive(graceMs: 25)
                 throw MLXRuntimeError.cancelled
+            } catch {
+                if receivedAnyToken { throw error }
+                _ = workerClient.cancelActive(graceMs: 25)
+                workerFailureForFallback = error.localizedDescription
             }
-            if let routed = routedNodeID, request.enablePrefixReuse {
-                prefixCache.record(prompt: request.prompt, onNode: routed)
+            if let reason = workerFailureForFallback {
+                lock.withLock { _lastWorkerFallbackReason = reason }
+                fputs("[HiveDeck] Isolated worker failed before first token (\(reason)); falling back to in-process MLX.\n", stderr)
             }
-            telemetryCollector?.recordInferenceMetrics(
-                decodeTokPerSec: workerRes.decodeTokPerSec,
-                prefillTokPerSec: workerRes.prefillTokPerSec,
-                kvCacheHitRate: max(workerRes.prefixCacheHitRate, prefixMatch.hitRate),
-                kvPressurePercent: min(95.0, max(8.0, workerRes.wiredVRAMPercent))
-            )
-            lock.withLock {
-                lastCompositorMetrics.prefixCacheHitRate = max(lastCompositorMetrics.prefixCacheHitRate, max(workerRes.prefixCacheHitRate, prefixMatch.hitRate))
-                if workerRes.speculativeProposed > 0 {
-                    lastCompositorMetrics.speculativeAcceptRate = workerRes.speculativeAcceptRate
-                }
-                lastCompositorMetrics.draftDepth = workerRes.draftDepthUsed
-            }
-            return workerRes
         }
 
         // 3. In-process fallback with explicit MLX memory limits, bounded 1-model cache, 4-bit KV, and cancellation checks.
+        lock.withLock { _lastExecutionPath = .inProcessFallback }
         guard let metalDevice = MTLCreateSystemDefaultDevice() else {
             throw MLXRuntimeError.metalUnavailable
         }
@@ -357,7 +405,7 @@ public final class MLXRuntimeEngine: @unchecked Sendable {
             prefixCache.record(prompt: request.prompt, onNode: routed)
         }
 
-        let hasDraftNode = plan.activeNodes.contains(where: { $0.computeRole == .draftSpeculator })
+        let hasDraftNode = computeNodes.contains(where: { $0.computeRole == .draftSpeculator })
         let useSpec = request.enableSpeculativeDraft && (hasDraftNode || speculator.draftDepth > 0)
         let targetTokens = generatedText.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         let draftTokens: [String] = useSpec
